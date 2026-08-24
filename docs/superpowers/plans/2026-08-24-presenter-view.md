@@ -296,7 +296,7 @@ git commit -m "chore: scaffold Tauri v2 project, bundle dynamic Pdfium as a reso
 **Files:**
 - Create: `src-tauri/src/pipeline/mod.rs`
 - Test: `src-tauri/src/pipeline/mod.rs` (inline `#[cfg(test)]` module)
-- Modify: `src-tauri/src/main.rs:1` (add `mod pipeline;`)
+- Modify: `src-tauri/src/lib.rs:1` (add `mod pipeline;`) — Tauri v2's scaffold puts app setup (`mod` declarations, `tauri::Builder`, `.invoke_handler()`, `.setup()`) in `lib.rs`; `main.rs` is a thin wrapper calling `presenter_kit_lib::run()` and is never touched by this plan again.
 
 **Interfaces:**
 - Produces: `pub enum Format { Pdf, Pptx, Key }`, `pub enum PipelineError { UnsupportedExtension(String), KeynoteNotInstalled, KeynoteExportFailed(String), PptxConversionFailed(String), PdfRenderingFailed(String), Io(std::io::Error) }`, `pub fn detect_format(path: &std::path::Path) -> Result<Format, PipelineError>`.
@@ -410,14 +410,14 @@ thiserror = "1"
 ```
 
 ```rust
-// src-tauri/src/main.rs (add near the top)
+// src-tauri/src/lib.rs (add near the top)
 mod pipeline;
 ```
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add src-tauri/Cargo.toml src-tauri/src/main.rs src-tauri/src/pipeline/mod.rs
+git add src-tauri/Cargo.toml src-tauri/src/lib.rs src-tauri/src/pipeline/mod.rs
 git commit -m "feat: add pipeline error type and format detection"
 ```
 
@@ -429,7 +429,7 @@ git commit -m "feat: add pipeline error type and format detection"
 - Create: `src-tauri/src/deck.rs`
 - Create: `src-tauri/src/pipeline/pdf.rs`
 - Test: `src-tauri/src/pipeline/pdf.rs` (inline)
-- Modify: `src-tauri/src/main.rs` (add `mod deck;`)
+- Modify: `src-tauri/src/lib.rs` (add `mod deck;`) — see Task 3's note on why `lib.rs`, not `main.rs`.
 - Modify: `src-tauri/Cargo.toml` (add `image`, dev-dependency `printpdf`)
 
 **Interfaces:**
@@ -486,7 +486,7 @@ pub struct Deck {
 ```
 
 ```rust
-// src-tauri/src/main.rs (add)
+// src-tauri/src/lib.rs (add)
 mod deck;
 ```
 
@@ -695,7 +695,7 @@ Expected: all tests PASS.
 - [ ] **Step 9: Commit**
 
 ```bash
-git add src-tauri/Cargo.toml src-tauri/src/deck.rs src-tauri/src/pipeline/pdf.rs src-tauri/src/main.rs
+git add src-tauri/Cargo.toml src-tauri/src/deck.rs src-tauri/src/pipeline/pdf.rs src-tauri/src/lib.rs
 git commit -m "feat: render PDF pages to slides via runtime-bound Pdfium, flag notes-export pages"
 ```
 
@@ -2047,10 +2047,7 @@ pub fn convert(path: &std::path::Path) -> Result<Deck, PipelineError> {
 }
 ```
 
-```rust
-// src-tauri/src/main.rs (add)
-mod pipeline; // already present from Task 3 — no change needed if already added
-```
+`mod pipeline;` in `src-tauri/src/lib.rs` is already present from Task 3 — no change needed here.
 
 - [ ] **Step 5: Run the full pipeline test suite to verify nothing broke**
 
@@ -2072,7 +2069,7 @@ git commit -m "feat: add Keynote AppleScript autoexport and wire pipeline dispat
 - Create: `src-tauri/src/presentation.rs`
 - Test: `src-tauri/src/presentation.rs` (inline)
 - Create: `src-tauri/src/commands.rs`
-- Modify: `src-tauri/src/main.rs` (register commands, managed state)
+- Modify: `src-tauri/src/lib.rs` (register commands, managed state — see Task 3's note on why `lib.rs`, not `main.rs`)
 
 **Interfaces:**
 - Consumes: `deck::Deck` (Task 4), `pipeline::convert` (Task 9).
@@ -2338,16 +2335,19 @@ pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation
 
 Note: `Slide` and `SlideChangedPayload` must derive `Clone` — add `#[derive(Debug, Clone, Serialize)]` to `Slide`, `SlideContent`, and `Deck` in `src-tauri/src/deck.rs` if not already present from Task 4 (it already is).
 
-- [ ] **Step 6: Register commands and managed state in `main.rs`**
+- [ ] **Step 6: Register commands and managed state in `lib.rs`**
+
+`mod deck;` and `mod pipeline;` are already present from Tasks 3-4 — add `mod commands;`/`mod presentation;` alongside them, and extend the existing `tauri::Builder` chain (don't replace the whole `run()` function — the scaffold's `greet` command/`tauri_plugin_opener` plugin can stay, this just adds to `.invoke_handler()` and adds `.manage()`):
 
 ```rust
-// src-tauri/src/main.rs
+// src-tauri/src/lib.rs
 mod commands;
 mod deck;
 mod pipeline;
 mod presentation;
 
-fn main() {
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
     tauri::Builder::default()
         .manage(commands::SharedPresentation::default())
         .invoke_handler(tauri::generate_handler![
@@ -2369,7 +2369,7 @@ Expected: all tests PASS, build succeeds.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src-tauri/src/presentation.rs src-tauri/src/commands.rs src-tauri/src/main.rs src-tauri/src/deck.rs
+git add src-tauri/src/presentation.rs src-tauri/src/commands.rs src-tauri/src/lib.rs src-tauri/src/deck.rs
 git commit -m "feat: add presentation state machine and Tauri navigation commands"
 ```
 
@@ -2380,7 +2380,7 @@ git commit -m "feat: add presentation state machine and Tauri navigation command
 **Files:**
 - Create: `src-tauri/src/windows.rs`
 - Test: `src-tauri/src/windows.rs` (inline — pure `choose_roles` logic only)
-- Modify: `src-tauri/src/main.rs` (call `windows::setup(&app)` in `.setup()`)
+- Modify: `src-tauri/src/lib.rs` (call `windows::setup(&app)` in `.setup()`)
 
 **Interfaces:**
 - Consumes: nothing from earlier tasks (standalone module), used by Task 10's commands only indirectly (windows exist before `open_presentation` is called).
@@ -2562,10 +2562,11 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 - [ ] **Step 6: Call `windows::setup` on app startup**
 
 ```rust
-// src-tauri/src/main.rs
+// src-tauri/src/lib.rs
 mod windows;
 
-fn main() {
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
     tauri::Builder::default()
         .manage(commands::SharedPresentation::default())
         .invoke_handler(tauri::generate_handler![
@@ -2594,7 +2595,7 @@ Expected: with only the built-in display connected, both windows appear side by 
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src-tauri/src/windows.rs src-tauri/src/main.rs
+git add src-tauri/src/windows.rs src-tauri/src/lib.rs
 git commit -m "feat: assign audience/speaker windows to monitors by built-in heuristic"
 ```
 
@@ -3156,7 +3157,7 @@ pub fn deck_slides(&self) -> &[Slide] {
 ```
 
 ```rust
-// src-tauri/src/main.rs (add to invoke_handler list)
+// src-tauri/src/lib.rs (add to invoke_handler list)
 commands::get_deck_summary,
 ```
 
@@ -3178,7 +3179,7 @@ Expected: PASS / build succeeds.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/shared/keymap.ts src/shared/keymap.test.ts src/speaker.html src/speaker.ts src-tauri/src/commands.rs src-tauri/src/presentation.rs src-tauri/src/main.rs
+git add src/shared/keymap.ts src/shared/keymap.test.ts src/speaker.html src/speaker.ts src-tauri/src/commands.rs src-tauri/src/presentation.rs src-tauri/src/lib.rs
 git commit -m "feat: build speaker window with next slide, notes, timer, thumbnails, keyboard nav"
 ```
 
