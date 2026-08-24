@@ -1038,11 +1038,20 @@ use crate::pipeline::PipelineError;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const KEYNOTE_APP_PATH: &str = "/Applications/Keynote.app";
+
 /// ponytail: checks for the app bundle at its default install path rather
 /// than querying LaunchServices — upgrade to `mdfind kMDItemCFBundleIdentifier
 /// == 'com.apple.iWork.Keynote'` if speakers turn out to install it elsewhere.
 pub fn is_keynote_installed() -> bool {
-    Path::new("/Applications/Keynote.app").exists()
+    is_app_installed_at(Path::new(KEYNOTE_APP_PATH))
+}
+
+/// Split out from `is_keynote_installed` purely so the true/false branches
+/// can be exercised deterministically in a test, without depending on
+/// whether Keynote happens to be installed on the machine running it.
+fn is_app_installed_at(path: &Path) -> bool {
+    path.exists()
 }
 
 pub fn export_key_to_pptx(_path: &Path) -> Result<PathBuf, PipelineError> {
@@ -1054,22 +1063,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_installed_state_matching_the_filesystem() {
-        // This assertion is intentionally weak: it only checks the function
-        // agrees with a direct filesystem check, since whether Keynote is
-        // actually installed depends on the machine running the test.
-        assert_eq!(
-            is_keynote_installed(),
-            Path::new("/Applications/Keynote.app").exists()
-        );
+    fn reports_true_for_a_path_that_exists() {
+        let dir = std::env::temp_dir().join(format!("presenter-kit-keynote-check-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(is_app_installed_at(&dir));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn reports_false_for_a_path_that_does_not_exist() {
+        let missing = std::env::temp_dir().join("presenter-kit-definitely-does-not-exist-12345");
+        assert!(!is_app_installed_at(&missing));
     }
 }
 ```
 
-- [ ] **Step 2: Run the test**
+- [ ] **Step 2: Run the tests**
 
 Run: `cd src-tauri && cargo test pipeline::keynote::tests`
-Expected: PASS immediately (it's a tautology by construction) — this just locks the function signature in place; the real behavior is exercised manually in Task 15 against a real Keynote install.
+Expected: PASS. These exercise the real `Path::exists()` check against a directory this test controls (created and known-missing), not against whether Keynote happens to be installed on the machine running the suite — the actual "is Keynote there" behavior against a real install is exercised manually in Task 15.
 
 - [ ] **Step 3: Implement `export_key_to_pptx`**
 
@@ -2148,19 +2162,13 @@ commands::get_deck_summary,
 ```
 
 ```typescript
-// src/speaker.ts (add near the top, called once after open_presentation resolves)
+// src/speaker.ts (add near the top; exported so Task 14's open-file flow can
+// call it once a presentation has actually been opened — this task only
+// defines it, since there is nothing to load thumbnails for until Task 14
+// wires up opening a file)
 export async function loadThumbnails(): Promise<void> {
   thumbnails = await invoke<SlideLike[]>("get_deck_summary");
 }
-```
-
-Call `void loadThumbnails()` right after the app's "open file" flow invokes `open_presentation` (that flow is added in Task 14 alongside error handling — for now, call it once on `DOMContentLoaded` as a placeholder that Task 14 will move to the right spot):
-
-```typescript
-// src/speaker.ts (add at the bottom)
-window.addEventListener("DOMContentLoaded", () => {
-  void loadThumbnails();
-});
 ```
 
 - [ ] **Step 7: Run frontend tests and build**
@@ -2414,9 +2422,8 @@ This registers the `@tauri-apps/plugin-dialog` JS package and the matching Rust 
 ```
 
 ```typescript
-// src/speaker.ts (replace the placeholder DOMContentLoaded handler from Task 12;
-// loadThumbnails() is already defined in this same file from Task 12 Step 6,
-// so only openPresentationFlow needs a new import)
+// src/speaker.ts (add; loadThumbnails() is already defined in this same file
+// from Task 12 Step 6, so only openPresentationFlow needs a new import)
 import { openPresentationFlow } from "./open-presentation";
 
 const errorBanner = document.getElementById("error-banner")!;
@@ -2435,7 +2442,7 @@ openButton.addEventListener("click", () => {
 });
 ```
 
-Remove the placeholder `window.addEventListener("DOMContentLoaded", () => { void loadThumbnails(); })` block added in Task 12 Step 6 — thumbnails now load right after a successful open instead of unconditionally on startup (there is nothing to load before a file is opened).
+This is the only place `loadThumbnails()` is called — thumbnails load right after a successful open, and there is nothing to load before a file is opened.
 
 - [ ] **Step 7: Run frontend tests and build**
 
