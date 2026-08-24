@@ -1,5 +1,7 @@
 use std::path::Path;
 
+pub mod pdf;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
     Pdf,

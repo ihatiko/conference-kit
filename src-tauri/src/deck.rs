@@ -1,0 +1,43 @@
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind")]
+pub enum SlideContent {
+    Image { base64_png: String },
+    Html { markup: String },
+}
+
+/// A real piece of content (video or a redrawn chart) composited on top of
+/// a Html slide's static layout, at the pixel position/size its source
+/// shape occupied in the original pptx. Always empty for `SlideContent::Image`
+/// slides (PDF has no shape geometry to overlay against). Populated by
+/// Tasks 7 (video) and 8 (charts) — this task only defines the type and
+/// leaves every PDF slide's `overlays` empty.
+#[derive(Debug, Clone, Serialize)]
+pub struct Overlay {
+    pub x_px: f32,
+    pub y_px: f32,
+    pub width_px: f32,
+    pub height_px: f32,
+    pub content: OverlayContent,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind")]
+pub enum OverlayContent {
+    Video { mime: String, base64_data: String },
+    Chart { base64_png: String },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Slide {
+    pub content: SlideContent,
+    pub notes: Option<String>,
+    pub is_probably_notes_export: bool,
+    pub overlays: Vec<Overlay>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Deck {
+    pub slides: Vec<Slide>,
+}
