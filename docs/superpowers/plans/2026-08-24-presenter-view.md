@@ -2642,10 +2642,19 @@ git commit -m "feat: assign audience/speaker windows to monitors by built-in heu
 
 **Files:**
 - Modify: `src-tauri/src/windows.rs`
+- Modify: `src-tauri/Cargo.toml` (add `tokio` as a direct dependency)
 
 **Interfaces:**
 - Consumes: `windows::{choose_roles, apply_plan, current_monitors}` (Task 11).
 - Produces: `pub fn watch_for_display_changes(app: AppHandle)` — spawned once at startup, runs for the app's lifetime.
+
+`tokio::time::sleep` below needs `tokio` as a direct dependency, not just the transitive copy Tauri pulls in — add:
+
+```toml
+# src-tauri/Cargo.toml (add)
+[dependencies]
+tokio = { version = "1", features = ["time"] }
+```
 
 - [ ] **Step 1: Implement the polling loop**
 
