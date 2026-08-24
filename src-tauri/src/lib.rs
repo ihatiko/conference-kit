@@ -2,6 +2,7 @@ mod commands;
 mod deck;
 mod pipeline;
 mod presentation;
+mod windows;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -21,6 +22,10 @@ pub fn run() {
             commands::prev_slide,
             commands::go_to_slide,
         ])
+        .setup(|app| {
+            windows::setup(&app.handle().clone())?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
