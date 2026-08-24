@@ -1,6 +1,9 @@
 use std::path::Path;
 
+use crate::deck::Deck;
+
 pub mod chart_overlay;
+pub mod keynote;
 pub mod notes;
 pub mod pdf;
 pub mod pptx;
@@ -42,6 +45,18 @@ pub fn detect_format(path: &Path) -> Result<Format, PipelineError> {
         "key" => Ok(Format::Key),
         other => Err(PipelineError::UnsupportedExtension(other.to_string())),
     }
+}
+
+pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
+    let slides = match detect_format(path)? {
+        Format::Pdf => pdf::render_pdf(path)?,
+        Format::Pptx => pptx::render_pptx(path)?,
+        Format::Key => {
+            let exported = keynote::export_key_to_pptx(path)?;
+            pptx::render_pptx(&exported)?
+        }
+    };
+    Ok(Deck { slides })
 }
 
 #[cfg(test)]
