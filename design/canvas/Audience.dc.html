@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: #000;
+      -webkit-font-smoothing: antialiased;
+    }
+  </style>
+</helmet>
+
+<div style="position:relative; width:100%; height:100%; overflow:hidden; background:radial-gradient(120% 120% at 20% 15%, #123a44 0%, #0c1f2c 45%, #060b10 100%);">
+
+  <!-- faint decorative grid -->
+  <svg width="100%" height="100%" style="position:absolute; inset:0; opacity:0.5;">
+    <defs>
+      <pattern id="dots" width="46" height="46" patternUnits="userSpaceOnUse">
+        <circle cx="1.5" cy="1.5" r="1.5" fill="#ffffff" fill-opacity="0.05"/>
+      </pattern>
+    </defs>
+    <rect width="100%" height="100%" fill="url(#dots)"/>
+  </svg>
+
+  <div style="position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; padding:8% 10%;">
+    <div style="width:56px; height:5px; background:#35c7c2; border-radius:3px; margin-bottom:34px;"></div>
+    <div style="font-size:64px; font-weight:750; color:#f5fbfa; line-height:1.08; letter-spacing:-0.01em; max-width:80%;">
+      Дизайн систем в 2026
+    </div>
+    <div style="font-size:24px; font-weight:450; color:#9fd6d4; margin-top:22px;">
+      Как я перестал бояться токенов
+    </div>
+  </div>
+
+  <div style="position:absolute; left:8%; bottom:6%; display:flex; align-items:center; gap:14px;">
+    <div style="width:40px; height:40px; border-radius:50%; background:linear-gradient(135deg,#35c7c2,#1f6fc4);"></div>
+    <div>
+      <div style="font-size:15px; font-weight:650; color:#f0f5f5;">Марина Кот</div>
+      <div style="font-size:12.5px; color:#7fa3a5;">DesignConf 2026</div>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

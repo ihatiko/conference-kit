@@ -1,0 +1,50 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
+      background: #000;
+      -webkit-font-smoothing: antialiased;
+    }
+  </style>
+</helmet>
+
+<div style="position:relative; width:100%; height:100%; overflow:hidden; background:radial-gradient(120% 120% at 20% 15%, #123a44 0%, #0c1f2c 45%, #060b10 100%); filter:blur(6px) brightness(0.55);">
+  <div style="position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; padding:8% 10%;">
+    <div style="width:56px; height:5px; background:#35c7c2; border-radius:3px; margin-bottom:34px;"></div>
+    <div style="font-size:64px; font-weight:750; color:#f5fbfa; line-height:1.08; letter-spacing:-0.01em; max-width:80%;">
+      Дизайн систем в 2026
+    </div>
+  </div>
+</div>
+
+<div style="position:absolute; inset:0; background:rgba(4,7,10,0.55); display:flex; align-items:center; justify-content:center;">
+  <div style="width:460px; background:#15191f; border:1px solid #2b323d; border-radius:20px; padding:34px 34px 28px; box-shadow:0 30px 70px rgba(0,0,0,0.55); text-align:center;">
+
+    <div style="width:52px; height:52px; margin:0 auto 20px; border-radius:14px; background:rgba(240,177,63,0.12); display:flex; align-items:center; justify-content:center;">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#f0b13f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+    </div>
+
+    <div style="font-size:18px; font-weight:650; color:#f2f4f7; margin-bottom:10px;">Похоже на PDF с заметками докладчика</div>
+    <div style="font-size:14px; line-height:1.55; color:#9aa1ad; margin-bottom:26px;">
+      Эта страница выглядит как экспорт «со страницами заметок» — на ней могут быть видны ваши тезисы. Показать её на проекторе всё равно?
+    </div>
+
+    <div style="display:flex; gap:10px;">
+      <button style="flex:1; background:transparent; border:1px solid #333a46; color:#c7ccd4; font-size:13.5px; font-weight:600; padding:11px 0; border-radius:10px; cursor:pointer; font-family:inherit;">Отменить показ</button>
+      <button style="flex:1; background:#35c7c2; border:1px solid #35c7c2; color:#08211f; font-size:13.5px; font-weight:650; padding:11px 0; border-radius:10px; cursor:pointer; font-family:inherit;">Показать всё равно</button>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

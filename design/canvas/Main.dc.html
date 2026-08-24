@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+      background: #101318;
+      color: #eef1f5;
+      -webkit-font-smoothing: antialiased;
+    }
+  </style>
+</helmet>
+
+<div style="display:flex; flex-direction:column; width:100%; height:100%; background:#101318;">
+
+  <!-- header -->
+  <div style="display:flex; align-items:center; justify-content:space-between; padding:14px 22px; border-bottom:1px solid #262c36; flex-shrink:0;">
+    <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+      <div style="font-size:13.5px; font-weight:600; color:#eef1f5; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">keynote-final.pptx</div>
+      <div style="font-size:12px; color:#7d8695;">Слайд 6 из 24</div>
+    </div>
+
+    <div style="display:flex; align-items:center; gap:10px;">
+      <span style="width:8px; height:8px; border-radius:50%; background:#35c7c2; box-shadow:0 0 0 4px rgba(53,199,194,0.18);"></span>
+      <span style="font-size:26px; font-weight:650; font-variant-numeric:tabular-nums; letter-spacing:0.01em;">18:42</span>
+    </div>
+
+    <button style="display:flex; align-items:center; gap:8px; background:transparent; border:1px solid #333a46; color:#c7ccd4; font-size:13px; font-weight:550; padding:8px 14px; border-radius:9px; cursor:pointer; font-family:inherit;">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      Открыть…
+    </button>
+  </div>
+
+  <!-- body: next slide + notes -->
+  <div style="display:flex; gap:20px; padding:20px 22px; flex:1; min-height:0;">
+
+    <div style="width:340px; flex-shrink:0; display:flex; flex-direction:column; gap:10px; min-height:0;">
+      <div style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#7d8695;">Следующий слайд</div>
+
+      <div style="position:relative; border-radius:14px; overflow:hidden; border:1px solid #262c36; aspect-ratio:16/9; background:linear-gradient(135deg,#1c2b3a 0%,#123a44 60%,#0f5b62 100%);">
+        <div style="position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; padding:22px; gap:8px;">
+          <div style="font-size:19px; font-weight:700; color:#f4fbfa; line-height:1.25;">Рост показателей во&nbsp;втором квартале</div>
+          <div style="width:34px; height:3px; background:#35c7c2; border-radius:2px;"></div>
+          <div style="font-size:11.5px; color:#a9c6c8;">график · сравнение с Q1</div>
+        </div>
+        <div style="position:absolute; top:10px; left:10px; background:rgba(0,0,0,0.4); backdrop-filter:blur(6px); color:#dfe7e6; font-size:11px; font-weight:600; padding:3px 9px; border-radius:7px;">7</div>
+      </div>
+
+      <div style="display:flex; align-items:center; gap:8px; padding:10px 12px; border:1px solid #262c36; border-radius:10px; color:#8b93a1; font-size:12px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        На проекторе сейчас — слайд 6
+      </div>
+    </div>
+
+    <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:10px; min-height:0;">
+      <div style="font-size:11px; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; color:#7d8695;">Тезисы</div>
+      <div style="flex:1; min-height:0; overflow-y:auto; border:1px solid #262c36; border-radius:14px; background:#161a21; padding:22px 24px;">
+        <p style="margin:0 0 14px; font-size:17px; line-height:1.65; color:#e3e7ec;">Здесь важно сделать паузу и уточнить, что цифры по Q2 предварительные — финальный отчёт выйдет через две недели.</p>
+        <p style="margin:0; font-size:17px; line-height:1.65; color:#e3e7ec;">Не забыть показать график роста на следующем слайде и сослаться на кейс из прошлого квартала, который спрашивали на прошлой конференции.</p>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- thumbnail rail -->
+  <div style="display:flex; gap:10px; padding:14px 22px; border-top:1px solid #262c36; overflow-x:auto; flex-shrink:0;">
+
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#2a2438,#4a3d63);"></div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#1e2f3d,#2f5a66);"></div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#3a2a22,#6b4a2c);"></div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#22333a,#355a63);"></div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#1c2b3a,#0f5b62); outline:2px solid #35c7c2; outline-offset:2px; position:relative;">
+      <span style="position:absolute; bottom:5px; right:7px; font-size:10px; font-weight:700; color:#cdeeee;">6</span>
+    </div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#2f2338,#5a3d63); opacity:0.85;"></div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#233024,#3d5c3f); opacity:0.85;"></div>
+    <div style="width:118px; height:66px; flex-shrink:0; border-radius:9px; background:linear-gradient(135deg,#332323,#5c3d3d); opacity:0.85;"></div>
+
+  </div>
+
+</div>
+</x-dc>
+</body>
+</html>
