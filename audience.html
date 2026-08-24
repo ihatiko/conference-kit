@@ -1,8 +1,22 @@
 <!doctype html>
 <html>
   <head><meta charset="utf-8" /><title>Audience</title></head>
-  <body style="margin:0;background:black;overflow:hidden;">
-    <div id="stage" style="width:100vw;height:100vh;"></div>
+  <body style="margin:0;background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',system-ui,sans-serif;">
+    <div id="stage" style="width:100vw;height:100vh;transition:filter 0.2s ease;"></div>
+
+    <div id="notes-export-overlay" style="display:none;position:fixed;inset:0;background:rgba(4,7,10,0.55);align-items:center;justify-content:center;">
+      <div style="width:460px;background:#15191f;border:1px solid #2b323d;border-radius:20px;padding:34px 34px 28px;box-shadow:0 30px 70px rgba(0,0,0,0.55);text-align:center;">
+        <div style="width:52px;height:52px;margin:0 auto 20px;border-radius:14px;background:rgba(240,177,63,0.12);display:flex;align-items:center;justify-content:center;">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#f0b13f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+        <div style="font-size:18px;font-weight:650;color:#f2f4f7;margin-bottom:10px;">Похоже на PDF с заметками докладчика</div>
+        <div style="font-size:14px;line-height:1.55;color:#9aa1ad;margin-bottom:26px;">
+          Эта страница выглядит как экспорт «со страницами заметок» — на ней могут быть видны ваши тезисы. Показать её на проекторе всё равно?
+        </div>
+        <button id="notes-export-confirm" style="width:100%;background:#35c7c2;border:1px solid #35c7c2;color:#08211f;font-size:13.5px;font-weight:650;padding:11px 0;border-radius:10px;cursor:pointer;font-family:inherit;">Показать всё равно</button>
+      </div>
+    </div>
+
     <script type="module" src="/audience.ts"></script>
   </body>
 </html>

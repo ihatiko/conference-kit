@@ -1,9 +1,41 @@
 import { listen } from "@tauri-apps/api/event";
 import { renderSlideInto } from "./src/shared/render-slide";
-import type { SlideChangedPayload } from "./src/shared/types";
+import type { SlideChangedPayload, SlideLike } from "./src/shared/types";
 
 const stage = document.getElementById("stage")!;
+const overlay = document.getElementById("notes-export-overlay")!;
+const confirmButton = document.getElementById("notes-export-confirm")!;
+
+let confirmed = false;
+let pendingSlide: SlideLike | null = null;
+
+confirmButton.addEventListener("click", () => {
+  confirmed = true;
+  overlay.style.display = "none";
+  stage.style.filter = "";
+  if (pendingSlide) {
+    renderSlideInto(stage, pendingSlide);
+    pendingSlide = null;
+  }
+});
+
+function showSlide(slide: SlideLike): void {
+  // Gate synchronously on the per-slide flag already in the payload — no
+  // await between deciding to withhold a render and actually withholding
+  // it. An async gate here (e.g. checking the whole deck via IPC first)
+  // would render the flagged slide onto the projector for however long
+  // that round-trip takes, before the blur/overlay catches up — exactly
+  // the leak this feature exists to prevent.
+  if (slide.is_probably_notes_export && !confirmed) {
+    pendingSlide = slide;
+    stage.style.filter = "blur(6px) brightness(0.55)";
+    overlay.style.display = "flex";
+    return; // stage keeps showing whatever was already there, now blurred —
+             // never the flagged slide itself, until confirmed.
+  }
+  renderSlideInto(stage, slide);
+}
 
 listen<SlideChangedPayload>("slide-changed", (event) => {
-  renderSlideInto(stage, event.payload.current);
+  showSlide(event.payload.current);
 });
