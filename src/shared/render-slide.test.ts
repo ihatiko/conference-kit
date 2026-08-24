@@ -1,0 +1,118 @@
+import { describe, expect, it } from "vitest";
+import { renderSlideInto } from "./render-slide";
+import type { SlideLike } from "./types";
+
+describe("renderSlideInto", () => {
+  it("renders an Image slide as an <img> with a data URI", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "Image", base64_png: "AAAA" },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    };
+
+    renderSlideInto(container, slide);
+
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.src).toBe("data:image/png;base64,AAAA");
+  });
+
+  it("renders an Html slide by setting sandboxed HTML content", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "Html", markup: "<p>hello</p>" },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    };
+
+    renderSlideInto(container, slide);
+
+    expect(container.innerHTML).toContain("<p>hello</p>");
+  });
+
+  it("clears the container when given null", () => {
+    const container = document.createElement("div");
+    container.innerHTML = "<p>stale</p>";
+
+    renderSlideInto(container, null);
+
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("reveals elements an entrance animation left hidden, waiting for a click that never comes", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: {
+        kind: "Html",
+        markup: '<p style="opacity: 0">bullet one</p><p style="display: none">bullet two</p>',
+      },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    };
+
+    renderSlideInto(container, slide);
+
+    const paragraphs = container.querySelectorAll("p");
+    expect(paragraphs[0].style.opacity).toBe("1");
+    expect(paragraphs[1].style.display).toBe("");
+  });
+
+  it("composites a Video overlay as an absolutely-positioned <video> on top of the slide", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "Html", markup: "<p>slide text</p>" },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [
+        {
+          x_px: 10,
+          y_px: 20,
+          width_px: 300,
+          height_px: 150,
+          content: { kind: "Video", mime: "video/mp4", base64_data: "AAAA" },
+        },
+      ],
+    };
+
+    renderSlideInto(container, slide);
+
+    const video = container.querySelector("video");
+    expect(video).not.toBeNull();
+    expect(video?.style.position).toBe("absolute");
+    expect(video?.style.left).toBe("10px");
+    expect(video?.style.top).toBe("20px");
+    expect(video?.style.width).toBe("300px");
+    expect(video?.style.height).toBe("150px");
+    const source = video?.querySelector("source");
+    expect(source?.src).toBe("data:video/mp4;base64,AAAA");
+  });
+
+  it("composites a Chart overlay as an absolutely-positioned <img> on top of the slide", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "Html", markup: "<p>slide text</p>" },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [
+        {
+          x_px: 5,
+          y_px: 5,
+          width_px: 200,
+          height_px: 100,
+          content: { kind: "Chart", base64_png: "BBBB" },
+        },
+      ],
+    };
+
+    renderSlideInto(container, slide);
+
+    const images = container.querySelectorAll("img");
+    expect(images.length).toBe(1);
+    expect(images[0].src).toBe("data:image/png;base64,BBBB");
+    expect(images[0].style.position).toBe("absolute");
+  });
+});
