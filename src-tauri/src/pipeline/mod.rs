@@ -1,5 +1,6 @@
 use std::path::Path;
 
+pub mod chart_overlay;
 pub mod notes;
 pub mod pdf;
 pub mod pptx;
