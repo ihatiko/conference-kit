@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "presenter-kit",
+  "version": "0.1.0",
+  "identifier": "com.vmorozov.presenter-kit",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "audience",
+        "title": "Presenter Kit — Audience",
+        "url": "audience.html",
+        "visible": false,
+        "decorations": false
+      },
+      {
+        "label": "speaker",
+        "title": "Presenter Kit — Speaker",
+        "url": "speaker.html",
+        "visible": false,
+        "width": 1024,
+        "height": 700
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": ["../vendor/pdfium/**/*.dylib"]
+  }
+}
