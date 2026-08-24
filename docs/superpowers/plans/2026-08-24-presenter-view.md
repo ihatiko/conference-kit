@@ -1088,8 +1088,11 @@ pub fn render_pptx(path: &Path) -> Result<Vec<Slide>, PipelineError> {
 
     let mut slides = Vec::with_capacity(info.slide_count as usize);
     for i in 0..info.slide_count as usize {
+        // pptx2html-core's slide_indices is 1-based, not 0-based — confirmed
+        // against the resolved crate source. Passing `i` here would silently
+        // skip slide 1 of every deck and never request the real last slide.
         let opts = ConversionOptions {
-            slide_indices: Some(vec![i]),
+            slide_indices: Some(vec![i + 1]),
             ..Default::default()
         };
         let result = convert_file_with_options_metadata(path, &opts)
@@ -1532,8 +1535,11 @@ pub fn render_pptx(path: &Path) -> Result<Vec<Slide>, PipelineError> {
 
     let mut slides = Vec::with_capacity(info.slide_count as usize);
     for i in 0..info.slide_count as usize {
+        // pptx2html-core's slide_indices is 1-based, not 0-based — confirmed
+        // against the resolved crate source. Passing `i` here would silently
+        // skip slide 1 of every deck and never request the real last slide.
         let opts = ConversionOptions {
-            slide_indices: Some(vec![i]),
+            slide_indices: Some(vec![i + 1]),
             ..Default::default()
         };
         let result = convert_file_with_options_metadata(path, &opts)
