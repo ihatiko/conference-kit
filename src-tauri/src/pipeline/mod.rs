@@ -3,6 +3,7 @@ use std::path::Path;
 pub mod notes;
 pub mod pdf;
 pub mod pptx;
+pub mod video_overlay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
