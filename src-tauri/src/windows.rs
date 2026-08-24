@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,10 +93,35 @@ fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
         .collect())
 }
 
+/// ponytail: polls every second instead of subscribing to macOS's
+/// NSApplicationDidChangeScreenParametersNotification via objc2 — a ~1s
+/// worst-case delay reacting to a projector cable drop is imperceptible
+/// during a talk, and this avoids hand-written AppKit FFI. Upgrade to a
+/// native notification subscription if 1s ever proves too slow in practice.
+pub fn watch_for_display_changes(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_monitors = current_monitors(&app).unwrap_or_default();
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let monitors = match current_monitors(&app) {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            if monitors != last_monitors {
+                let plan = choose_roles(&monitors);
+                let _ = apply_plan(&app, &plan);
+                last_monitors = monitors;
+            }
+        }
+    });
+}
+
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let monitors = current_monitors(app)?;
     let plan = choose_roles(&monitors);
-    apply_plan(app, &plan)
+    apply_plan(app, &plan)?;
+    watch_for_display_changes(app.clone());
+    Ok(())
 }
 
 #[cfg(test)]
