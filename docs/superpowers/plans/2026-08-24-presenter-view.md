@@ -637,20 +637,21 @@ fn bind_pdfium() -> Result<Pdfium, PipelineError> {
 }
 
 /// Binds Pdfium at most once per process (see the note above) and returns a
-/// shared reference to it for every subsequent call.
+/// shared reference to it for every subsequent call. Uses `get_or_init`
+/// rather than a check-then-set pattern: two first-time callers racing on a
+/// plain `get()`/`set()` can both observe `None` and both enter Pdfium's FFI
+/// init concurrently, which segfaults rather than erroring — `get_or_init`
+/// serializes concurrent first callers so only one ever runs the closure.
+/// `bind_pdfium()` is fallible, and `OnceLock`'s value type isn't, so the
+/// slot holds a `Result` (stringifying the error, since `PipelineError`
+/// isn't `Clone`) and the caller re-wraps it on the way out.
 fn pdfium_instance() -> Result<&'static Pdfium, PipelineError> {
-    static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
+    static PDFIUM: OnceLock<Result<Pdfium, String>> = OnceLock::new();
 
-    if let Some(pdfium) = PDFIUM.get() {
-        return Ok(pdfium);
-    }
-
-    let pdfium = bind_pdfium()?;
-    // If another thread won the race and set it first, `set` returns Err
-    // with the value we tried to insert — that's fine, `.get()` below sees
-    // whichever one actually landed.
-    let _ = PDFIUM.set(pdfium);
-    Ok(PDFIUM.get().expect("just set above, or set by a racing thread"))
+    PDFIUM
+        .get_or_init(|| bind_pdfium().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(|e| PipelineError::PdfRenderingFailed(e.clone()))
 }
 
 pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
