@@ -1,0 +1,76 @@
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Pdf,
+    Pptx,
+    Key,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PipelineError {
+    #[error("unsupported file extension: {0}")]
+    UnsupportedExtension(String),
+    #[error("Keynote is not installed at /Applications/Keynote.app")]
+    KeynoteNotInstalled,
+    #[error("Keynote export failed: {0}")]
+    KeynoteExportFailed(String),
+    #[error("pptx conversion failed: {0}")]
+    PptxConversionFailed(String),
+    #[error("pdf rendering failed: {0}")]
+    PdfRenderingFailed(String),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub fn detect_format(path: &Path) -> Result<Format, PipelineError> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    match ext.as_str() {
+        "pdf" => Ok(Format::Pdf),
+        "pptx" | "pptm" => Ok(Format::Pptx),
+        "key" => Ok(Format::Key),
+        other => Err(PipelineError::UnsupportedExtension(other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_pdf() {
+        assert_eq!(detect_format(Path::new("talk.pdf")).unwrap(), Format::Pdf);
+    }
+
+    #[test]
+    fn detects_pptx_and_pptm() {
+        assert_eq!(detect_format(Path::new("talk.pptx")).unwrap(), Format::Pptx);
+        assert_eq!(detect_format(Path::new("talk.pptm")).unwrap(), Format::Pptx);
+    }
+
+    #[test]
+    fn detects_key() {
+        assert_eq!(detect_format(Path::new("talk.key")).unwrap(), Format::Key);
+    }
+
+    #[test]
+    fn is_case_insensitive() {
+        assert_eq!(detect_format(Path::new("talk.PDF")).unwrap(), Format::Pdf);
+    }
+
+    #[test]
+    fn rejects_odp_explicitly() {
+        let err = detect_format(Path::new("talk.odp")).unwrap_err();
+        assert!(matches!(err, PipelineError::UnsupportedExtension(ext) if ext == "odp"));
+    }
+
+    #[test]
+    fn rejects_missing_extension() {
+        assert!(detect_format(Path::new("talk")).is_err());
+    }
+}
