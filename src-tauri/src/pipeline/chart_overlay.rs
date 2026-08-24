@@ -101,12 +101,19 @@ fn bar_chart_series(chart_xml: &str) -> Option<(Vec<String>, Vec<f64>)> {
     let mut in_bar_chart = false;
     let mut in_cat = false;
     let mut in_val = false;
+    let mut series_count = 0;
     let mut current_text = String::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) if e.name().as_ref() == b"c:barChart" => in_bar_chart = true,
             Ok(Event::End(e)) if e.name().as_ref() == b"c:barChart" => in_bar_chart = false,
+            Ok(Event::Start(e)) if in_bar_chart && e.name().as_ref() == b"c:ser" => {
+                series_count += 1;
+                if series_count > 1 {
+                    return None;
+                }
+            }
             Ok(Event::Start(e)) if in_bar_chart && e.name().as_ref() == b"c:cat" => in_cat = true,
             Ok(Event::End(e)) if e.name().as_ref() == b"c:cat" => in_cat = false,
             Ok(Event::Start(e)) if in_bar_chart && e.name().as_ref() == b"c:val" => in_val = true,
@@ -348,5 +355,38 @@ mod tests {
         assert!(overlays[0].is_empty(), "a pie chart is out of v1 scope, expected no chart overlay");
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_multi_series_bar_chart_is_rejected_rather_than_flattened() {
+        let chart_xml = br#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+            <c:chart><c:plotArea><c:barChart>
+                <c:ser>
+                    <c:cat><c:strCache>
+                        <c:pt idx="0"><c:v>Q1</c:v></c:pt>
+                        <c:pt idx="1"><c:v>Q2</c:v></c:pt>
+                    </c:strCache></c:cat>
+                    <c:val><c:numCache>
+                        <c:pt idx="0"><c:v>10</c:v></c:pt>
+                        <c:pt idx="1"><c:v>25</c:v></c:pt>
+                    </c:numCache></c:val>
+                </c:ser>
+                <c:ser>
+                    <c:cat><c:strCache>
+                        <c:pt idx="0"><c:v>Q1</c:v></c:pt>
+                        <c:pt idx="1"><c:v>Q2</c:v></c:pt>
+                    </c:strCache></c:cat>
+                    <c:val><c:numCache>
+                        <c:pt idx="0"><c:v>5</c:v></c:pt>
+                        <c:pt idx="1"><c:v>8</c:v></c:pt>
+                    </c:numCache></c:val>
+                </c:ser>
+            </c:barChart></c:plotArea></c:chart>
+        </c:chartSpace>"#;
+
+        assert!(
+            bar_chart_series(std::str::from_utf8(chart_xml).unwrap()).is_none(),
+            "a second <c:ser> must reject the chart, not flatten both series' data together"
+        );
     }
 }
