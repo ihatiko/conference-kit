@@ -598,9 +598,12 @@ Expected: FAIL — `render_pdf` still `unimplemented!()`.
 
 `vendor/pdfium/<arch>/libpdfium.dylib` (Task 2) has no static build available on macOS, so this binds to the dylib at runtime instead of linking at compile time — see Task 2 Step 5. Three locations are tried in order: next to the running executable's `Resources/` folder (the packaged `.app`, matching the `bundle.resources` layout from Task 2), the vendored dylib relative to this crate (so `cargo test`/`cargo run` during development work without a `.app` bundle), then a system-installed Pdfium as a last resort.
 
+`pdfium-render` binds Pdfium into a process-wide global exactly once — a second `bind_to_library`/`bind_to_system_library`/`Pdfium::new` call in the same process fails, even against the same library. Since this app opens more than one file per run (any real usage — switching decks, reopening a file), `render_pdf` must bind once and reuse the same `Pdfium` for every call, not re-bind per call.
+
 ```rust
 use base64::{engine::general_purpose::STANDARD, Engine};
 use pdfium_render::prelude::*;
+use std::sync::OnceLock;
 
 fn pdfium_arch_dir() -> &'static str {
     if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
@@ -633,8 +636,25 @@ fn bind_pdfium() -> Result<Pdfium, PipelineError> {
         .map_err(|e| PipelineError::PdfRenderingFailed(format!("no Pdfium library found: {e}")))
 }
 
-pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
+/// Binds Pdfium at most once per process (see the note above) and returns a
+/// shared reference to it for every subsequent call.
+fn pdfium_instance() -> Result<&'static Pdfium, PipelineError> {
+    static PDFIUM: OnceLock<Pdfium> = OnceLock::new();
+
+    if let Some(pdfium) = PDFIUM.get() {
+        return Ok(pdfium);
+    }
+
     let pdfium = bind_pdfium()?;
+    // If another thread won the race and set it first, `set` returns Err
+    // with the value we tried to insert — that's fine, `.get()` below sees
+    // whichever one actually landed.
+    let _ = PDFIUM.set(pdfium);
+    Ok(PDFIUM.get().expect("just set above, or set by a racing thread"))
+}
+
+pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
+    let pdfium = pdfium_instance()?;
 
     let document = pdfium
         .load_pdf_from_file(path, None)
