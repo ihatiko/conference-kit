@@ -33,6 +33,10 @@ function showSlide(slide: SlideLike): void {
     return; // stage keeps showing whatever was already there, now blurred —
              // never the flagged slide itself, until confirmed.
   }
+
+  pendingSlide = null;
+  overlay.style.display = "none";
+  stage.style.filter = "";
   renderSlideInto(stage, slide);
 }
 
