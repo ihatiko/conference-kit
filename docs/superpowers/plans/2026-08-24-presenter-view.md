@@ -6,7 +6,7 @@
 
 **Architecture:** Rust core (Tauri) owns the conversion pipeline, presentation state, and window/monitor management; a thin HTML/TS UI layer renders whatever the core emits (a base64 PNG for PDF slides, or a self-contained HTML fragment for PPTX slides) into an identical `<div>` in both windows.
 
-**Tech Stack:** Rust, Tauri v2, `pdfium-render` (static-linked Pdfium), `pptx2html-core` (git dependency, crate `pptx2html-core` from `kim62210/pptx2html-turbo` tag `v2.0.1`), `charming` (chart rendering, `ssr`+`ssr-raster` features), `quick-xml` + `zip` for notes/geometry/media/chart-data extraction, TypeScript (no framework — vanilla DOM) for the two windows, Vitest for frontend unit tests.
+**Tech Stack:** Rust, Tauri v2, `pdfium-render` (dynamic-linked Pdfium, vendored `.dylib` bundled as a Tauri resource — no static build exists for macOS), `pptx2html-core` (git dependency, crate `pptx2html-core` from `kim62210/pptx2html-turbo` tag `v2.0.1`), `charming` (chart rendering, `ssr`+`ssr-raster` features), `quick-xml` + `zip` for notes/geometry/media/chart-data extraction, TypeScript (no framework — vanilla DOM) for the two windows, Vitest for frontend unit tests.
 
 ## Global Constraints
 
@@ -225,57 +225,68 @@ Both windows start hidden (`visible: false`) — Task 11 shows them once monitor
 </html>
 ```
 
-- [ ] **Step 4: Vendor a static Pdfium library for macOS**
+- [ ] **Step 4: Vendor a dynamic Pdfium library for macOS**
 
-Download the static `arm64`/`x86_64` macOS Pdfium build from `https://github.com/bblanchon/pdfium-binaries/releases` (the `pdfium-mac-*` artifact) and place the extracted `lib/libpdfium.a` and `include/` under `vendor/pdfium/<arch>/`. Document the exact release version used:
+`bblanchon/pdfium-binaries` (the only real source `pdfium-render`'s own README lists for native, i.e. non-WASM, platforms) does not publish a static `libpdfium.a` for macOS — every macOS release asset is a dynamic `libpdfium.dylib`. Static linking is not an option here without building Pdfium from source, which is out of scope. Download the dynamic `arm64`/`x86_64` macOS build from `https://github.com/bblanchon/pdfium-binaries/releases` (the `pdfium-mac-*` artifact) and place the extracted `lib/libpdfium.dylib` under `vendor/pdfium/<arch>/`. Document the exact release version used:
 
 ```markdown
 <!-- vendor/pdfium/README.md -->
 # Vendored Pdfium
 
-Static library from https://github.com/bblanchon/pdfium-binaries/releases,
+Dynamic library from https://github.com/bblanchon/pdfium-binaries/releases,
 release `<fill in exact tag used>`, artifacts `pdfium-mac-arm64.tgz` and
-`pdfium-mac-x64.tgz`. Extracted `lib/libpdfium.a` into `arm64/` and `x64/`
-respectively. Re-vendor by re-downloading the same release for both
-architectures if Pdfium needs to be upgraded.
+`pdfium-mac-x64.tgz`. This source only ships dynamic libraries for macOS —
+there is no static `.a` build available — so Presenter Kit binds to Pdfium
+at runtime rather than linking it at compile time. Extracted
+`lib/libpdfium.dylib` into `arm64/` and `x64/` respectively. Re-vendor by
+re-downloading the same release for both architectures if Pdfium needs to
+be upgraded.
 ```
 
-- [ ] **Step 5: Wire the static lib path into the build**
+- [ ] **Step 5: Bundle the dylib as a Tauri resource and wire runtime binding**
 
-```rust
-// src-tauri/build.rs
-fn main() {
-    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let lib_dir = match arch.as_str() {
-        "aarch64" => "vendor/pdfium/arm64",
-        "x86_64" => "vendor/pdfium/x64",
-        other => panic!("unsupported architecture for vendored Pdfium: {other}"),
-    };
-    println!("cargo:rustc-link-search=native={lib_dir}");
-    tauri_build::build();
+```json
+// src-tauri/tauri.conf.json (add)
+{
+  "bundle": {
+    "resources": ["../vendor/pdfium/**/*.dylib"]
+  }
 }
 ```
 
-```toml
-# src-tauri/Cargo.toml (relevant excerpt)
-[build-dependencies]
-tauri-build = { version = "2", features = [] }
+This copies both architectures' dylibs into the packaged `.app`'s
+`Contents/Resources/vendor/pdfium/<arch>/libpdfium.dylib` at build time —
+`pdfium-render` needs no build-time linking at all now, so `build.rs` stays
+whatever the scaffold generated (no custom link-search logic needed).
 
+```toml
+# src-tauri/Cargo.toml (relevant excerpt — no `static` feature; this is
+# dynamic runtime binding)
 [dependencies]
 tauri = { version = "2", features = [] }
-pdfium-render = { version = "0.9", features = ["static"] }
+pdfium-render = { version = "0.9" }
 ```
+
+The actual `Pdfium::bind_to_library(...)` call comes in Task 4, where
+`render_pdf` is implemented — that function tries, in order: the dylib next
+to the running executable (the packaged `.app`'s `Contents/Resources/`,
+matching the `bundle.resources` layout above), the vendored dylib at a path
+relative to this crate (for `cargo test`/`cargo run` during development,
+where there is no `.app` bundle yet), then a system-installed Pdfium as a
+last resort. Nothing in this task calls Pdfium yet — Step 6 below only
+confirms the app launches with the resource bundled, not that binding
+succeeds; that's proven for real in Task 4.
 
 - [ ] **Step 6: Verify the app builds and launches with two empty windows**
 
 Run: `npm install && npm run tauri dev`
-Expected: the dev build compiles (confirms the vendored static Pdfium lib links correctly) and the app launches without crashing, even though both windows stay hidden (nothing calls `.show()` yet).
+Expected: the dev build compiles and the app launches without crashing, even though both windows stay hidden (nothing calls `.show()` yet). This does not yet prove Pdfium binding works — no code calls into `pdfium-render` until Task 4. Confirm the vendored dylib is actually present at `vendor/pdfium/<arch>/libpdfium.dylib` for the architecture you're building on (`uname -m`), since that's what Task 4 will need to find.
 
 - [ ] **Step 7: Commit**
 
 ```bash
 git add src-tauri package.json vite.config.ts src vendor
-git commit -m "chore: scaffold Tauri v2 project with vendored static Pdfium"
+git commit -m "chore: scaffold Tauri v2 project, bundle dynamic Pdfium as a resource"
 ```
 
 ---
@@ -585,15 +596,45 @@ Expected: FAIL — `render_pdf` still `unimplemented!()`.
 
 - [ ] **Step 6: Implement `render_pdf`**
 
+`vendor/pdfium/<arch>/libpdfium.dylib` (Task 2) has no static build available on macOS, so this binds to the dylib at runtime instead of linking at compile time — see Task 2 Step 5. Three locations are tried in order: next to the running executable's `Resources/` folder (the packaged `.app`, matching the `bundle.resources` layout from Task 2), the vendored dylib relative to this crate (so `cargo test`/`cargo run` during development work without a `.app` bundle), then a system-installed Pdfium as a last resort.
+
 ```rust
 use base64::{engine::general_purpose::STANDARD, Engine};
 use pdfium_render::prelude::*;
 
+fn pdfium_arch_dir() -> &'static str {
+    if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
+}
+
+fn bind_pdfium() -> Result<Pdfium, PipelineError> {
+    let arch_dir = pdfium_arch_dir();
+
+    // Packaged .app: executable sits at Contents/MacOS/<exe>, resources at
+    // Contents/Resources/vendor/pdfium/<arch>/ (see Task 2's bundle.resources).
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(macos_dir) = exe_path.parent() {
+            let resources_dir = macos_dir.join("../Resources/vendor/pdfium").join(arch_dir);
+            if let Ok(bindings) = Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(resources_dir.to_string_lossy().as_ref())) {
+                return Ok(Pdfium::new(bindings));
+            }
+        }
+    }
+
+    // Development / `cargo test`: no .app bundle yet, use the vendored dylib
+    // directly relative to this crate (src-tauri/../vendor/pdfium/<arch>).
+    let dev_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vendor/pdfium").join(arch_dir);
+    if let Ok(bindings) = Pdfium::bind_to_library(Pdfium::pdfium_platform_library_name_at_path(dev_dir.to_string_lossy().as_ref())) {
+        return Ok(Pdfium::new(bindings));
+    }
+
+    // Last resort: a system-installed Pdfium, if one happens to exist.
+    Pdfium::bind_to_system_library()
+        .map(Pdfium::new)
+        .map_err(|e| PipelineError::PdfRenderingFailed(format!("no Pdfium library found: {e}")))
+}
+
 pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
-    let pdfium = Pdfium::new(
-        Pdfium::bind_to_statically_linked_library()
-            .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?,
-    );
+    let pdfium = bind_pdfium()?;
 
     let document = pdfium
         .load_pdf_from_file(path, None)
@@ -655,7 +696,7 @@ Expected: all tests PASS.
 
 ```bash
 git add src-tauri/Cargo.toml src-tauri/src/deck.rs src-tauri/src/pipeline/pdf.rs src-tauri/src/main.rs
-git commit -m "feat: render PDF pages to slides via static Pdfium, flag notes-export pages"
+git commit -m "feat: render PDF pages to slides via runtime-bound Pdfium, flag notes-export pages"
 ```
 
 ---
