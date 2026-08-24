@@ -3,6 +3,7 @@ use crate::deck::{Slide, SlideContent};
 use crate::pipeline::PipelineError;
 use pdfium_render::prelude::*;
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Notes-page PDF exports are portrait; ordinary slide decks are landscape.
 /// ponytail: aspect-ratio heuristic, not a content-based detector — upgrade
@@ -42,8 +43,24 @@ fn bind_pdfium() -> Result<Pdfium, PipelineError> {
         .map_err(|e| PipelineError::PdfRenderingFailed(format!("no Pdfium library found: {e}")))
 }
 
+/// Pdfium binds its bindings into a process-wide global exactly once, so
+/// `bind_pdfium()` can only succeed the first time it's called — reuse the
+/// same instance across every `render_pdf()` call instead of re-binding.
+/// `get_or_init` (not a manual get/set check) matters here: it serializes
+/// concurrent first callers so two threads can't both pass a "not yet bound"
+/// check and race into the same FFI init, which segfaults instead of
+/// panicking cleanly.
+fn pdfium_instance() -> Result<&'static Pdfium, PipelineError> {
+    static PDFIUM: OnceLock<Result<Pdfium, PipelineError>> = OnceLock::new();
+
+    PDFIUM
+        .get_or_init(bind_pdfium)
+        .as_ref()
+        .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))
+}
+
 pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
-    let pdfium = bind_pdfium()?;
+    let pdfium = pdfium_instance()?;
 
     let document = pdfium
         .load_pdf_from_file(path, None)
@@ -135,6 +152,22 @@ mod tests {
                 SlideContent::Html { .. } => panic!("PDF slides must render as Image, not Html"),
             }
         }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_pdf_can_be_called_more_than_once_in_the_same_process() {
+        let dir = std::env::temp_dir().join(format!("presenter-kit-test-multi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("one-page.pdf");
+        write_test_pdf(&pdf_path, &[(960.0, 540.0)]);
+
+        let first = render_pdf(&pdf_path);
+        let second = render_pdf(&pdf_path);
+
+        assert!(first.is_ok(), "first render_pdf call should succeed: {:?}", first.err());
+        assert!(second.is_ok(), "second render_pdf call should succeed: {:?}", second.err());
 
         std::fs::remove_dir_all(&dir).ok();
     }
