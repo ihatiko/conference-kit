@@ -1,5 +1,6 @@
 use std::path::Path;
 
+pub mod notes;
 pub mod pdf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

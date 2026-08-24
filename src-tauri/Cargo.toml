@@ -26,6 +26,8 @@ pdfium-render = { version = "0.9" }
 thiserror = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 base64 = "0.22"
+zip = "2"
+quick-xml = "0.36"
 
 [dev-dependencies]
 printpdf = "0.7"
