@@ -3115,21 +3115,131 @@ Expected: PASS.
 
 - [ ] **Step 5: Build the speaker window markup**
 
+Visual design: a dark "control-room" console — the speaker screen is used backstage in low light and needs to be scannable at a glance, not a bright web-page look. Layout is three zones: a header (filename, slide counter, timer, open button), a body split into a next-slide preview column and a notes column, and a horizontally-scrolling thumbnail rail pinned to the bottom.
+
 ```html
 <!-- src/speaker.html -->
 <!doctype html>
 <html>
-  <head><meta charset="utf-8" /><title>Speaker</title></head>
+  <head>
+    <meta charset="utf-8" />
+    <title>Speaker</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; }
+      body {
+        display: flex;
+        flex-direction: column;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+        background: #101318;
+        color: #eef1f5;
+        overflow: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 22px;
+        border-bottom: 1px solid #262c36;
+        flex-shrink: 0;
+      }
+      .header-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      #filename { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      #slide-counter { font-size: 12px; color: #7d8695; }
+
+      .timer-group { display: flex; align-items: center; gap: 10px; }
+      .timer-dot {
+        width: 8px; height: 8px; border-radius: 50%;
+        background: #35c7c2; box-shadow: 0 0 0 4px rgba(53,199,194,0.18);
+      }
+      #timer { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+
+      #open-button {
+        display: flex; align-items: center; gap: 8px;
+        background: transparent; border: 1px solid #333a46; color: #c7ccd4;
+        font-size: 13px; font-weight: 550; padding: 8px 14px; border-radius: 9px;
+        cursor: pointer; font-family: inherit;
+      }
+      #open-button:hover { border-color: #465067; color: #eef1f5; }
+
+      #error-banner {
+        display: none;
+        padding: 9px 22px;
+        font-size: 12.5px;
+        color: #ff9e9e;
+        background: rgba(255,107,107,0.08);
+        border-bottom: 1px solid #262c36;
+      }
+
+      .body { display: flex; gap: 20px; padding: 20px 22px; flex: 1; min-height: 0; }
+
+      .next-col { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+      .section-label {
+        font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+        text-transform: uppercase; color: #7d8695;
+      }
+      #next-slide {
+        position: relative; border-radius: 14px; overflow: hidden;
+        border: 1px solid #262c36; aspect-ratio: 16/9; background: #161a21;
+      }
+      #next-slide img, #next-slide > * { width: 100%; height: 100%; }
+
+      .notes-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+      #notes {
+        flex: 1; min-height: 0; overflow-y: auto;
+        border: 1px solid #262c36; border-radius: 14px; background: #161a21;
+        padding: 22px 24px; font-size: 17px; line-height: 1.65; color: #e3e7ec;
+        white-space: pre-line;
+      }
+
+      #thumbnails {
+        display: flex; gap: 10px; padding: 14px 22px;
+        border-top: 1px solid #262c36; overflow-x: auto; flex-shrink: 0;
+      }
+      .thumb {
+        width: 118px; height: 66px; flex-shrink: 0; border-radius: 9px;
+        overflow: hidden; position: relative; background: #1c222b;
+        border: 1px solid #262c36; cursor: pointer;
+      }
+      .thumb-active { outline: 2px solid #35c7c2; outline-offset: 2px; }
+      .thumb img, .thumb > * { width: 100%; height: 100%; }
+    </style>
+  </head>
   <body>
-    <div id="timer">00:00</div>
-    <div id="next-slide-label">Next</div>
-    <div id="next-slide"></div>
-    <div id="notes"></div>
+    <div class="header">
+      <div class="header-info">
+        <div id="filename">Презентация не открыта</div>
+        <div id="slide-counter"></div>
+      </div>
+      <div class="timer-group">
+        <span class="timer-dot"></span>
+        <span id="timer">00:00</span>
+      </div>
+      <button id="open-button" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        Открыть…
+      </button>
+    </div>
+    <div id="error-banner"></div>
+    <div class="body">
+      <div class="next-col">
+        <div class="section-label">Следующий слайд</div>
+        <div id="next-slide"></div>
+      </div>
+      <div class="notes-col">
+        <div class="section-label">Тезисы</div>
+        <div id="notes"></div>
+      </div>
+    </div>
     <div id="thumbnails"></div>
     <script type="module" src="/speaker.ts"></script>
   </body>
 </html>
 ```
+
+`#open-button` and `#error-banner` are built here so the layout is complete from the start; Task 16 wires the button's click handler and the banner's error-message text — this task only needs them to exist with the right ids and starting state (banner hidden via `display: none` in the stylesheet above).
 
 - [ ] **Step 6: Implement the speaker window logic**
 
@@ -3145,6 +3255,7 @@ const nextSlideEl = document.getElementById("next-slide")!;
 const notesEl = document.getElementById("notes")!;
 const timerEl = document.getElementById("timer")!;
 const thumbnailsEl = document.getElementById("thumbnails")!;
+const slideCounterEl = document.getElementById("slide-counter")!;
 
 let thumbnails: SlideLike[] = [];
 
@@ -3168,10 +3279,11 @@ function renderThumbnails(currentIndex: number) {
 }
 
 listen<SlideChangedPayload>("slide-changed", (event) => {
-  const { current, next, current_index, elapsed_seconds } = event.payload;
+  const { current, next, current_index, slide_count, elapsed_seconds } = event.payload;
   renderSlideInto(nextSlideEl, next);
   notesEl.textContent = current.notes ?? "";
   timerEl.textContent = formatElapsed(elapsed_seconds);
+  slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
 });
 
@@ -3298,15 +3410,26 @@ Expected: PASS.
 
 - [ ] **Step 5: Wire the blocking overlay into the audience window**
 
+Visual design: the slide renders as normal underneath, blurred and dimmed while the dialog is up (so the audience sees motion/depth rather than a hard cut to black), with a centered warning card — not a plain browser-default alert.
+
 ```html
 <!-- src/audience.html (replace body) -->
-<body style="margin:0;background:black;overflow:hidden;">
-  <div id="stage" style="width:100vw;height:100vh;"></div>
-  <div id="notes-export-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.9);color:white;
-       display:flex;flex-direction:column;align-items:center;justify-content:center;font-family:sans-serif;gap:1rem;">
-    <p>Этот PDF похож на экспорт с заметками докладчика.<br/>Показать всё равно?</p>
-    <button id="notes-export-confirm">Показать</button>
+<body style="margin:0;background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',system-ui,sans-serif;">
+  <div id="stage" style="width:100vw;height:100vh;transition:filter 0.2s ease;"></div>
+
+  <div id="notes-export-overlay" style="display:none;position:fixed;inset:0;background:rgba(4,7,10,0.55);align-items:center;justify-content:center;">
+    <div style="width:460px;background:#15191f;border:1px solid #2b323d;border-radius:20px;padding:34px 34px 28px;box-shadow:0 30px 70px rgba(0,0,0,0.55);text-align:center;">
+      <div style="width:52px;height:52px;margin:0 auto 20px;border-radius:14px;background:rgba(240,177,63,0.12);display:flex;align-items:center;justify-content:center;">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#f0b13f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </div>
+      <div style="font-size:18px;font-weight:650;color:#f2f4f7;margin-bottom:10px;">Похоже на PDF с заметками докладчика</div>
+      <div style="font-size:14px;line-height:1.55;color:#9aa1ad;margin-bottom:26px;">
+        Эта страница выглядит как экспорт «со страницами заметок» — на ней могут быть видны ваши тезисы. Показать её на проекторе всё равно?
+      </div>
+      <button id="notes-export-confirm" style="width:100%;background:#35c7c2;border:1px solid #35c7c2;color:#08211f;font-size:13.5px;font-weight:650;padding:11px 0;border-radius:10px;cursor:pointer;font-family:inherit;">Показать всё равно</button>
+    </div>
   </div>
+
   <script type="module" src="/audience.ts"></script>
 </body>
 ```
@@ -3329,27 +3452,36 @@ let pendingSlide: SlideLike | null = null;
 confirmButton.addEventListener("click", () => {
   confirmed = true;
   overlay.style.display = "none";
-  renderSlideInto(stage, pendingSlide);
+  stage.style.filter = "";
+  if (pendingSlide) {
+    renderSlideInto(stage, pendingSlide);
+    pendingSlide = null;
+  }
 });
 
-async function showSlide(slide: SlideLike): Promise<void> {
+function showSlide(slide: SlideLike): void {
+  // Gate synchronously on the per-slide flag already in the payload — no
+  // await between deciding to withhold a render and actually withholding
+  // it. An async gate here (e.g. checking the whole deck via IPC first)
+  // would render the flagged slide onto the projector for however long
+  // that round-trip takes, before the blur/overlay catches up — exactly
+  // the leak this feature exists to prevent.
   if (slide.is_probably_notes_export && !confirmed) {
-    const deck = await invoke<SlideLike[]>("get_deck_summary");
-    if (needsConfirmation(deck)) {
-      pendingSlide = slide;
-      overlay.style.display = "flex";
-      return;
-    }
+    pendingSlide = slide;
+    stage.style.filter = "blur(6px) brightness(0.55)";
+    overlay.style.display = "flex";
+    return; // stage keeps showing whatever was already there, now blurred —
+             // never the flagged slide itself, until confirmed.
   }
   renderSlideInto(stage, slide);
 }
 
 listen<SlideChangedPayload>("slide-changed", (event) => {
-  void showSlide(event.payload.current);
+  showSlide(event.payload.current);
 });
 ```
 
-The confirmation is asked once per deck (the `confirmed` flag), not once per slide, since re-asking on every portrait page in the same file would be noise once the docent has already said "yes, show it".
+The confirmation is asked once per deck in practice — a docent confirming once flips `confirmed` for the whole session, so re-asking on every portrait page in the same file would be noise once they've already said "yes, show it." `needsConfirmation` (Step 1-4 above) stays a pure, unit-tested helper over a full slide list; it isn't in this hot path (which only needs the single flagged slide's own `is_probably_notes_export`), but Task 16 can use it at file-open time to warn the user up front that a deck contains likely notes-export pages, before they ever reach one during the talk.
 
 - [ ] **Step 6: Run frontend tests and build**
 
@@ -3370,12 +3502,11 @@ git commit -m "feat: block the audience screen behind a confirmation for likely 
 **Files:**
 - Create: `src/open-presentation.ts`
 - Test: `src/open-presentation.test.ts`
-- Modify: `src/speaker.html`
 - Modify: `src/speaker.ts`
 
 **Interfaces:**
-- Consumes: Tauri commands `open_presentation` (Task 10), `loadThumbnails` (Task 14).
-- Produces: `export function pipelineErrorToUserMessage(rawError: string): string`, an "Open…" button in the speaker window wired to Tauri's file dialog.
+- Consumes: Tauri commands `open_presentation` (Task 10), `loadThumbnails` (Task 14), the `#open-button`/`#error-banner`/`#filename` elements already built by Task 14's `speaker.html`.
+- Produces: `export function pipelineErrorToUserMessage(rawError: string): string`, `export function openPresentationFlow(onError: (message: string) => void): Promise<{ filename: string } | null>`, wired to the existing "Open…" button.
 
 - [ ] **Step 1: Write the failing test for the error-message mapping**
 
@@ -3460,13 +3591,9 @@ npm run tauri add dialog
 
 This registers the `@tauri-apps/plugin-dialog` JS package and the matching Rust plugin/permissions in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`.
 
-- [ ] **Step 6: Wire an "Open…" button and error banner into the speaker window**
+- [ ] **Step 6: Wire the "Open…" button and error banner already built in Task 14**
 
-```html
-<!-- src/speaker.html (add near the top of body) -->
-<button id="open-button">Открыть презентацию…</button>
-<div id="error-banner" style="display:none;color:red;"></div>
-```
+`#open-button` and `#error-banner` already exist in `src/speaker.html` (Task 14, with their real styling) — this step only wires behavior, it does not add markup. Also track and display the opened file's name, which the header currently shows as a static placeholder.
 
 ```typescript
 // src/speaker.ts (add; loadThumbnails() is already defined in this same file
@@ -3475,18 +3602,44 @@ import { openPresentationFlow } from "./open-presentation";
 
 const errorBanner = document.getElementById("error-banner")!;
 const openButton = document.getElementById("open-button")!;
+const filenameEl = document.getElementById("filename")!;
 
 openButton.addEventListener("click", () => {
   void openPresentationFlow((message) => {
     errorBanner.textContent = message;
     errorBanner.style.display = "block";
-  }).then((opened) => {
-    if (opened) {
+  }).then((result) => {
+    if (result) {
       errorBanner.style.display = "none";
+      filenameEl.textContent = result.filename;
       void loadThumbnails();
     }
   });
 });
+```
+
+`openPresentationFlow`'s return value needs to carry the filename back (Step 3's version only returned `boolean`) — update it:
+
+```typescript
+// src/open-presentation.ts (revise openPresentationFlow's return type)
+export async function openPresentationFlow(
+  onError: (message: string) => void
+): Promise<{ filename: string } | null> {
+  const path = await open({
+    multiple: false,
+    filters: [{ name: "Presentations", extensions: ["pdf", "pptx", "pptm", "key"] }],
+  });
+  if (!path || Array.isArray(path)) return null;
+
+  try {
+    await invoke("open_presentation", { path });
+    const filename = path.split(/[\\/]/).pop() ?? path;
+    return { filename };
+  } catch (e) {
+    onError(pipelineErrorToUserMessage(String(e)));
+    return null;
+  }
+}
 ```
 
 This is the only place `loadThumbnails()` is called — thumbnails load right after a successful open, and there is nothing to load before a file is opened.
@@ -3499,7 +3652,7 @@ Expected: PASS / build succeeds.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add src/open-presentation.ts src/open-presentation.test.ts src/speaker.html src/speaker.ts src-tauri/Cargo.toml src-tauri/tauri.conf.json package.json
+git add src/open-presentation.ts src/open-presentation.test.ts src/speaker.ts src-tauri/Cargo.toml src-tauri/tauri.conf.json package.json
 git commit -m "feat: add file-open flow with dialog plugin and mapped error messages"
 ```
 
