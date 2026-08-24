@@ -918,8 +918,11 @@ fn notes_slide_path(rels_xml: &str) -> Option<String> {
 }
 
 fn extract_text_runs(notes_xml: &str) -> String {
+    // No trim_text(true) here, unlike the other readers in this file: it
+    // would also trim whitespace inside each <a:t> run's own text, dropping
+    // the space between concatenated runs (e.g. "Remember to mention the "
+    // + "benchmark numbers." merging into one word without the space).
     let mut reader = Reader::from_str(notes_xml);
-    reader.config_mut().trim_text(true);
     let mut text = String::new();
     let mut in_run_text = false;
     loop {
