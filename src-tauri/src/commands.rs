@@ -73,3 +73,10 @@ pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation
     emit_slide_changed(&app, &p)?;
     Ok(p)
 }
+
+#[tauri::command]
+pub fn get_deck_summary(state: State<SharedPresentation>) -> Result<Vec<Slide>, String> {
+    let guard = state.lock().unwrap();
+    let s = guard.as_ref().ok_or("no presentation open")?;
+    Ok(s.deck_slides().to_vec())
+}

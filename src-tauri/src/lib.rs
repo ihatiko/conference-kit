@@ -21,6 +21,7 @@ pub fn run() {
             commands::next_slide,
             commands::prev_slide,
             commands::go_to_slide,
+            commands::get_deck_summary,
         ])
         .setup(|app| {
             windows::setup(&app.handle().clone())?;

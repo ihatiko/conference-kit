@@ -57,6 +57,10 @@ impl PresentationState {
     pub fn elapsed_seconds(&self) -> u64 {
         self.started_at.elapsed().as_secs()
     }
+
+    pub fn deck_slides(&self) -> &[Slide] {
+        &self.deck.slides
+    }
 }
 
 #[cfg(test)]
