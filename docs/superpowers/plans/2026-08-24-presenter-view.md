@@ -3473,6 +3473,15 @@ function showSlide(slide: SlideLike): void {
     return; // stage keeps showing whatever was already there, now blurred —
              // never the flagged slide itself, until confirmed.
   }
+
+  // The deck can advance past a flagged, still-unconfirmed slide (e.g. the
+  // docent presses "next" instead of confirming). Without clearing the
+  // overlay/blur/pendingSlide here, they'd stay stuck over every later
+  // slide, and a later confirm-click would render the stale pendingSlide
+  // instead of whatever is actually current.
+  pendingSlide = null;
+  overlay.style.display = "none";
+  stage.style.filter = "";
   renderSlideInto(stage, slide);
 }
 
