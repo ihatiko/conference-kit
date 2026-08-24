@@ -2009,6 +2009,13 @@ Expected: PASS. These exercise the real `Path::exists()` check against a directo
 - [ ] **Step 3: Implement `export_key_to_pptx`**
 
 ```rust
+/// Escapes a path for embedding inside an AppleScript double-quoted string
+/// literal — without this, a filename containing `"` breaks out of the
+/// literal and its remaining characters run as arbitrary AppleScript.
+fn escape_applescript_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 pub fn export_key_to_pptx(path: &Path) -> Result<PathBuf, PipelineError> {
     if !is_keynote_installed() {
         return Err(PipelineError::KeynoteNotInstalled);
@@ -2031,8 +2038,8 @@ pub fn export_key_to_pptx(path: &Path) -> Result<PathBuf, PipelineError> {
             close theDoc saving no
         end tell
         "#,
-        path.display(),
-        out_path.display()
+        escape_applescript_string(&path.display().to_string()),
+        escape_applescript_string(&out_path.display().to_string())
     );
 
     let output = Command::new("osascript")
