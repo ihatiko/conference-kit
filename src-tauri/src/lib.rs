@@ -1,5 +1,7 @@
+mod commands;
 mod deck;
 mod pipeline;
+mod presentation;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -11,7 +13,14 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(commands::SharedPresentation::default())
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            commands::open_presentation,
+            commands::next_slide,
+            commands::prev_slide,
+            commands::go_to_slide,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
