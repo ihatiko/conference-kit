@@ -17,19 +17,36 @@ pub enum WindowPlan {
     SingleScreen { screen: MonitorInfo },
 }
 
-/// ponytail: identifies the built-in display by matching "built-in" in the
-/// monitor name (macOS names the internal panel "Built-in Retina Display" /
-/// "Built-in Liquid Retina XDR Display"). If more than one non-built-in
-/// monitor is connected, the first one found becomes the audience screen —
-/// upgrade path is a manual screen picker (already noted as a future idea
-/// in the spec) if speakers regularly run 3+ monitors.
+/// Identifies the built-in display two ways, in order:
+/// 1. Name contains "built-in" (works when the OS/toolkit actually returns
+///    a human-readable name like "Built-in Retina Display").
+/// 2. Falls back to the monitor at the global origin (0, 0) — on macOS this
+///    is always whichever display is set as "primary" (holds the menu bar),
+///    which for the overwhelming majority of real setups is the laptop's
+///    own panel, since rearranging that takes a deliberate System Settings
+///    change most people never make.
+///
+/// ponytail: verified against a real 3-monitor rig (1 built-in + 2 external)
+/// where Tauri/wry reported every monitor's name as a synthetic "Monitor
+/// #12345" — heuristic (1) never matches on that hardware/toolkit
+/// combination, so (2) is what actually carries this case, not a rare
+/// fallback. If more than one non-built-in monitor is connected, the first
+/// one found becomes the audience screen — upgrade path is a manual screen
+/// picker (already noted as a future idea in the spec) if speakers
+/// regularly run 3+ monitors, or a real `CGDisplayIsBuiltin` check (not
+/// exposed by Tauri's cross-platform `Monitor` type, would need raw
+/// AppKit/objc2 access to `NSScreen` bypassing Tauri) if the origin
+/// heuristic ever proves wrong for someone's display arrangement.
 pub fn choose_roles(monitors: &[MonitorInfo]) -> WindowPlan {
     if monitors.len() < 2 {
         let screen = monitors.first().cloned().expect("at least one monitor must exist");
         return WindowPlan::SingleScreen { screen };
     }
 
-    let builtin = monitors.iter().find(|m| m.name.to_lowercase().contains("built-in"));
+    let builtin = monitors
+        .iter()
+        .find(|m| m.name.to_lowercase().contains("built-in"))
+        .or_else(|| monitors.iter().find(|m| m.x == 0 && m.y == 0));
 
     match builtin {
         Some(speaker) => {
@@ -118,7 +135,9 @@ pub fn watch_for_display_changes(app: AppHandle) {
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let monitors = current_monitors(app)?;
+    eprintln!("[presenter-kit] detected monitors: {monitors:?}");
     let plan = choose_roles(&monitors);
+    eprintln!("[presenter-kit] chosen plan: {plan:?}");
     apply_plan(app, &plan)?;
     watch_for_display_changes(app.clone());
     Ok(())
@@ -162,11 +181,50 @@ mod tests {
     }
 
     #[test]
-    fn two_external_monitors_with_no_builtin_falls_back_to_single_screen() {
-        // e.g. a Mac mini/Studio driving two external displays.
-        let a = monitor("DELL U2720Q", 0, 0, 3840, 2160);
-        let b = monitor("LG UltraFine", 3840, 0, 2560, 1440);
+    fn two_external_monitors_with_neither_named_builtin_nor_at_origin_falls_back_to_single_screen() {
+        // Neither heuristic signal is present — genuinely can't tell. This
+        // input shape is artificial (on real macOS *something* always sits
+        // at the origin), but it documents choose_roles's fallback contract
+        // when both signals are absent.
+        let a = monitor("DELL U2720Q", 100, 100, 3840, 2160);
+        let b = monitor("LG UltraFine", 4000, 100, 2560, 1440);
         let plan = choose_roles(&[a.clone(), b]);
         assert_eq!(plan, WindowPlan::SingleScreen { screen: a });
+    }
+
+    #[test]
+    fn two_external_monitors_where_one_sits_at_the_origin_is_treated_as_dual_screen() {
+        // Real Mac mini/Studio-with-two-externals rigs DO have one monitor
+        // at (0,0) — whichever is set primary — even though neither is
+        // actually a laptop panel. The origin heuristic can't distinguish
+        // this from a real built-in, so it picks that one as "speaker"
+        // rather than correctly falling back to single-screen. Accepted
+        // trade-off: this case is rarer than the laptop-plus-external case
+        // the origin heuristic exists to fix (see choose_roles's doc
+        // comment), and the result is still a working dual-screen layout,
+        // just with an arbitrarily-assigned role rather than a graceful
+        // single-screen fallback.
+        let a = monitor("DELL U2720Q", 0, 0, 3840, 2160);
+        let b = monitor("LG UltraFine", 3840, 0, 2560, 1440);
+        let plan = choose_roles(&[a.clone(), b.clone()]);
+        assert_eq!(plan, WindowPlan::DualScreen { speaker: a, audience: b });
+    }
+
+    #[test]
+    fn real_hardware_case_synthetic_monitor_names_resolved_by_origin_position() {
+        // Reproduces an actual bug found on real hardware: Tauri/wry
+        // reported every monitor's name as a synthetic "Monitor #12345"
+        // (no toolkit-provided "Built-in ..." string at all, on any
+        // monitor), so name-matching alone always fell back to
+        // single-screen even with a real external display connected. Only
+        // the origin-position fallback makes this resolve correctly.
+        let builtin = monitor("Monitor #41055", 0, 0, 3456, 2234);
+        let external_1 = monitor("Monitor #17122", 965, -1440, 2560, 1440);
+        let external_2 = monitor("Monitor #17122", -1595, -1440, 2560, 1440);
+        let plan = choose_roles(&[builtin.clone(), external_1.clone(), external_2]);
+        assert_eq!(
+            plan,
+            WindowPlan::DualScreen { speaker: builtin, audience: external_1 }
+        );
     }
 }
