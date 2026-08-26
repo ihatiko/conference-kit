@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { renderSlideInto } from "./src/shared/render-slide";
 import { keyToAction } from "./src/shared/keymap";
 import { openPresentationFlow } from "./src/open-presentation";
-import type { SlideChangedPayload, SlideLike } from "./src/shared/types";
+import { computeRemainingSeconds, formatRemaining } from "./src/timer";
+import type { SlideChangedPayload, SlideLike, TimerSnapshot } from "./src/shared/types";
 
 // E2E testing bridge (@wdio/tauri-service). No-ops without the wdio-e2e
 // Cargo feature's backend plugin, which is never compiled into a normal
@@ -13,6 +14,8 @@ import("@wdio/tauri-plugin").catch(() => {});
 const nextSlideEl = document.getElementById("next-slide")!;
 const notesEl = document.getElementById("notes")!;
 const timerEl = document.getElementById("timer")!;
+const timerStartButton = document.getElementById("timer-start-button")!;
+const timerQaButton = document.getElementById("timer-qa-button")!;
 const thumbnailsEl = document.getElementById("thumbnails")!;
 const slideCounterEl = document.getElementById("slide-counter")!;
 const errorBanner = document.getElementById("error-banner")!;
@@ -22,15 +25,13 @@ const filenameEl = document.getElementById("filename")!;
 let thumbnails: SlideLike[] = [];
 let currentIndex = 0;
 
+let lastSnapshot: TimerSnapshot | null = null;
+let lastReceivedAtMs = 0;
+let qaAutoStartRequested = false;
+
 export async function loadThumbnails(): Promise<void> {
   thumbnails = await invoke<SlideLike[]>("get_deck_summary");
   renderThumbnails(currentIndex);
-}
-
-function formatElapsed(totalSeconds: number): string {
-  const minutes = Math.floor(totalSeconds / 60).toString().padStart(2, "0");
-  const seconds = (totalSeconds % 60).toString().padStart(2, "0");
-  return `${minutes}:${seconds}`;
 }
 
 function renderThumbnails(currentIndex: number) {
@@ -46,14 +47,41 @@ function renderThumbnails(currentIndex: number) {
   });
 }
 
+function applyTimerSnapshot(snapshot: TimerSnapshot) {
+  lastSnapshot = snapshot;
+  lastReceivedAtMs = Date.now();
+  if (snapshot.phase === "talk") qaAutoStartRequested = false;
+  timerStartButton.classList.toggle("hidden", snapshot.phase !== "setup");
+  timerQaButton.classList.toggle("hidden", snapshot.phase !== "talk");
+  renderTimer();
+}
+
+function renderTimer() {
+  if (!lastSnapshot) return;
+  const deltaSec = (Date.now() - lastReceivedAtMs) / 1000;
+  const remaining = computeRemainingSeconds(lastSnapshot, deltaSec);
+  timerEl.textContent = formatRemaining(remaining);
+  timerEl.classList.toggle("timer-overtime", remaining < 0);
+  if (lastSnapshot.phase === "talk" && remaining <= 0 && !qaAutoStartRequested) {
+    qaAutoStartRequested = true;
+    void invoke("start_qa");
+  }
+}
+
+setInterval(renderTimer, 1000);
+
 listen<SlideChangedPayload>("slide-changed", (event) => {
-  const { current, next, current_index, slide_count, elapsed_seconds } = event.payload;
+  const { current, next, current_index, slide_count, timer } = event.payload;
   currentIndex = current_index;
   renderSlideInto(nextSlideEl, next);
   notesEl.textContent = current.notes ?? "";
-  timerEl.textContent = formatElapsed(elapsed_seconds);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
+  applyTimerSnapshot(timer);
+});
+
+listen<TimerSnapshot>("timer-changed", (event) => {
+  applyTimerSnapshot(event.payload);
 });
 
 window.addEventListener("keydown", (e) => {
@@ -61,6 +89,14 @@ window.addEventListener("keydown", (e) => {
   if (!action) return;
   e.preventDefault();
   void invoke(action === "next" ? "next_slide" : "prev_slide");
+});
+
+timerStartButton.addEventListener("click", () => {
+  void invoke("start_timer");
+});
+
+timerQaButton.addEventListener("click", () => {
+  void invoke("start_qa");
 });
 
 openButton.addEventListener("click", () => {
