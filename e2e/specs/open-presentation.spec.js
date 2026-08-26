@@ -29,7 +29,7 @@ describe("open_presentation", () => {
     // measure concurrency at all — both invokes here happen inside one script.
     const result = await browser.tauri.execute(({ core }, path) => {
       const start = Date.now();
-      const slowDone = core.invoke("open_presentation", { path }).then(
+      const slowDone = core.invoke("open_presentation", { path, talkDurationSecs: 1200, qaDurationSecs: 300 }).then(
         () => ({ ok: true }),
         (error) => ({ ok: false, error: String(error) })
       );
