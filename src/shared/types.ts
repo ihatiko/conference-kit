@@ -21,10 +21,20 @@ export interface SlideLike {
   overlays: Overlay[];
 }
 
+export type TimerPhase = "setup" | "talk" | "qa";
+
+export interface TimerSnapshot {
+  phase: TimerPhase;
+  talk_duration_secs: number;
+  qa_duration_secs: number;
+  elapsed_secs: number;
+  qa_budget_secs: number | null;
+}
+
 export interface SlideChangedPayload {
   current: SlideLike;
   next: SlideLike | null;
   current_index: number;
   slide_count: number;
-  elapsed_seconds: number;
+  timer: TimerSnapshot;
 }
