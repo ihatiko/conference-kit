@@ -32,17 +32,17 @@ describe("loadDefaultDurationsMin / saveDurationsMin", () => {
     localStorage.clear();
   });
 
-  it("falls back to 20/5 when nothing was ever saved", () => {
-    expect(loadDefaultDurationsMin()).toEqual({ talkMin: 20, qaMin: 5 });
+  it("falls back to 30/15 when nothing was ever saved", () => {
+    expect(loadDefaultDurationsMin()).toEqual({ talkMin: 30, qaMin: 15 });
   });
 
   it("returns the last saved values", () => {
-    saveDurationsMin(30, 10);
-    expect(loadDefaultDurationsMin()).toEqual({ talkMin: 30, qaMin: 10 });
+    saveDurationsMin(45, 10);
+    expect(loadDefaultDurationsMin()).toEqual({ talkMin: 45, qaMin: 10 });
   });
 
   it("falls back to defaults if stored data is corrupted", () => {
     localStorage.setItem("presenter-kit:talk-duration-min", "not-a-number");
-    expect(loadDefaultDurationsMin()).toEqual({ talkMin: 20, qaMin: 5 });
+    expect(loadDefaultDurationsMin()).toEqual({ talkMin: 30, qaMin: 15 });
   });
 });
