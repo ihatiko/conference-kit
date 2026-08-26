@@ -34,6 +34,43 @@
         background: #35c7c2; box-shadow: 0 0 0 4px rgba(53,199,194,0.18);
       }
       #timer { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+      #timer.timer-overtime { color: #ff6b6b; }
+      .hidden { display: none !important; }
+
+      .timer-action-button {
+        background: transparent; border: 1px solid #333a46; color: #c7ccd4;
+        font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 8px;
+        cursor: pointer; font-family: inherit;
+      }
+      .timer-action-button:hover { border-color: #465067; color: #eef1f5; }
+
+      .modal-overlay {
+        display: none; position: fixed; inset: 0; background: rgba(6,8,12,0.6);
+        align-items: center; justify-content: center; z-index: 50;
+      }
+      .modal-overlay.modal-open { display: flex; }
+      .modal {
+        background: #161a21; border: 1px solid #262c36; border-radius: 14px;
+        padding: 24px; width: 280px; display: flex; flex-direction: column; gap: 14px;
+      }
+      .modal-title { font-size: 15px; font-weight: 650; }
+      .modal-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: #c7ccd4; }
+      .modal-field input {
+        background: #101318; border: 1px solid #333a46; border-radius: 8px;
+        color: #eef1f5; padding: 8px 10px; font-size: 14px; font-family: inherit;
+      }
+      .modal-error { font-size: 12px; color: #ff9e9e; min-height: 14px; }
+      .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
+      .modal-button-secondary {
+        background: transparent; border: 1px solid #333a46; color: #c7ccd4;
+        font-size: 13px; font-weight: 550; padding: 8px 14px; border-radius: 9px;
+        cursor: pointer; font-family: inherit;
+      }
+      .modal-button-primary {
+        background: #35c7c2; border: 1px solid #35c7c2; color: #0b1013;
+        font-size: 13px; font-weight: 650; padding: 8px 14px; border-radius: 9px;
+        cursor: pointer; font-family: inherit;
+      }
 
       #open-button {
         display: flex; align-items: center; gap: 8px;
@@ -95,6 +132,8 @@
       <div class="timer-group">
         <span class="timer-dot"></span>
         <span id="timer">00:00</span>
+        <button id="timer-start-button" type="button" class="timer-action-button hidden">Старт</button>
+        <button id="timer-qa-button" type="button" class="timer-action-button hidden">Начать QA</button>
       </div>
       <button id="open-button" type="button">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -113,6 +152,24 @@
       </div>
     </div>
     <div id="thumbnails"></div>
+    <div id="timer-settings-overlay" class="modal-overlay">
+      <div class="modal">
+        <div class="modal-title">Настройки таймера</div>
+        <label class="modal-field">
+          <span>Длительность доклада, мин</span>
+          <input id="timer-settings-talk" type="number" min="1" step="1" />
+        </label>
+        <label class="modal-field">
+          <span>Длительность QA, мин</span>
+          <input id="timer-settings-qa" type="number" min="1" step="1" />
+        </label>
+        <div id="timer-settings-error" class="modal-error"></div>
+        <div class="modal-actions">
+          <button id="timer-settings-cancel" type="button" class="modal-button-secondary">Отмена</button>
+          <button id="timer-settings-continue" type="button" class="modal-button-primary">Продолжить</button>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/speaker.ts"></script>
   </body>
 </html>
