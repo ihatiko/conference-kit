@@ -1,14 +1,45 @@
 use crate::deck::{Deck, Slide};
+use serde::Serialize;
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TimerPhase {
+    Setup,
+    Talk,
+    Qa,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TimerSnapshot {
+    pub phase: TimerPhase,
+    pub talk_duration_secs: u64,
+    pub qa_duration_secs: u64,
+    pub elapsed_secs: u64,
+    pub qa_budget_secs: Option<u64>,
+}
 
 pub struct PresentationState {
     deck: Deck,
     current: usize,
-    started_at: std::time::Instant,
+    talk_duration_secs: u64,
+    qa_duration_secs: u64,
+    timer_started_at: Option<Instant>,
+    qa_started_at: Option<Instant>,
+    qa_budget_secs: Option<u64>,
 }
 
 impl PresentationState {
-    pub fn new(deck: Deck) -> Self {
-        Self { deck, current: 0, started_at: std::time::Instant::now() }
+    pub fn new(deck: Deck, talk_duration_secs: u64, qa_duration_secs: u64) -> Self {
+        Self {
+            deck,
+            current: 0,
+            talk_duration_secs,
+            qa_duration_secs,
+            timer_started_at: None,
+            qa_started_at: None,
+            qa_budget_secs: None,
+        }
     }
 
     pub fn current_index(&self) -> usize {
@@ -54,8 +85,59 @@ impl PresentationState {
         self.deck.slides.get(self.current + 1)
     }
 
-    pub fn elapsed_seconds(&self) -> u64 {
-        self.started_at.elapsed().as_secs()
+    /// No-op after the first call — the "Старт" button firing twice (or a
+    /// stray double click) must not push the talk clock forward.
+    pub fn start_timer(&mut self) {
+        if self.timer_started_at.is_none() {
+            self.timer_started_at = Some(Instant::now());
+        }
+    }
+
+    /// No-op after the first call — both the manual "Начать QA" button and
+    /// the frontend's automatic call when the talk countdown hits zero can
+    /// race or double-fire; only the first call may set the QA budget.
+    pub fn start_qa(&mut self) {
+        if self.qa_started_at.is_some() {
+            return;
+        }
+        let talk_elapsed = self.timer_started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        let overtime = talk_elapsed.saturating_sub(self.talk_duration_secs);
+        self.qa_budget_secs = Some(self.qa_duration_secs.saturating_sub(overtime));
+        self.qa_started_at = Some(Instant::now());
+    }
+
+    pub fn timer_phase(&self) -> TimerPhase {
+        if self.qa_started_at.is_some() {
+            TimerPhase::Qa
+        } else if self.timer_started_at.is_some() {
+            TimerPhase::Talk
+        } else {
+            TimerPhase::Setup
+        }
+    }
+
+    pub fn timer_snapshot(&self) -> TimerSnapshot {
+        let phase = self.timer_phase();
+        let elapsed_secs = match phase {
+            TimerPhase::Setup => 0,
+            TimerPhase::Talk => self
+                .timer_started_at
+                .expect("Talk phase implies timer_started_at is set")
+                .elapsed()
+                .as_secs(),
+            TimerPhase::Qa => self
+                .qa_started_at
+                .expect("Qa phase implies qa_started_at is set")
+                .elapsed()
+                .as_secs(),
+        };
+        TimerSnapshot {
+            phase,
+            talk_duration_secs: self.talk_duration_secs,
+            qa_duration_secs: self.qa_duration_secs,
+            elapsed_secs,
+            qa_budget_secs: self.qa_budget_secs,
+        }
     }
 
     pub fn deck_slides(&self) -> &[Slide] {
@@ -83,14 +165,14 @@ mod tests {
 
     #[test]
     fn starts_on_the_first_slide() {
-        let state = PresentationState::new(deck_of(3));
+        let state = PresentationState::new(deck_of(3), 1200, 300);
         assert_eq!(state.current_index(), 0);
         assert_eq!(state.slide_count(), 3);
     }
 
     #[test]
     fn next_advances_and_returns_true_until_the_last_slide() {
-        let mut state = PresentationState::new(deck_of(3));
+        let mut state = PresentationState::new(deck_of(3), 1200, 300);
         assert!(state.next());
         assert_eq!(state.current_index(), 1);
         assert!(state.next());
@@ -101,7 +183,7 @@ mod tests {
 
     #[test]
     fn prev_retreats_and_returns_false_at_the_first_slide() {
-        let mut state = PresentationState::new(deck_of(3));
+        let mut state = PresentationState::new(deck_of(3), 1200, 300);
         assert!(!state.prev(), "prev() at the first slide should return false");
         assert_eq!(state.current_index(), 0);
         state.next();
@@ -111,7 +193,7 @@ mod tests {
 
     #[test]
     fn go_to_clamps_to_valid_range() {
-        let mut state = PresentationState::new(deck_of(3));
+        let mut state = PresentationState::new(deck_of(3), 1200, 300);
         assert!(state.go_to(2));
         assert_eq!(state.current_index(), 2);
         assert!(!state.go_to(5), "out-of-range index should be rejected");
@@ -120,9 +202,88 @@ mod tests {
 
     #[test]
     fn next_slide_is_none_on_the_last_slide() {
-        let mut state = PresentationState::new(deck_of(2));
+        let mut state = PresentationState::new(deck_of(2), 1200, 300);
         assert!(state.next_slide().is_some());
         state.next();
         assert!(state.next_slide().is_none());
+    }
+
+    #[test]
+    fn timer_starts_in_setup_phase_with_no_elapsed_time_and_no_qa_budget() {
+        let state = PresentationState::new(deck_of(1), 1200, 300);
+        let snap = state.timer_snapshot();
+        assert_eq!(snap.phase, TimerPhase::Setup);
+        assert_eq!(snap.talk_duration_secs, 1200);
+        assert_eq!(snap.qa_duration_secs, 300);
+        assert_eq!(snap.elapsed_secs, 0);
+        assert_eq!(snap.qa_budget_secs, None);
+    }
+
+    #[test]
+    fn start_timer_moves_to_talk_phase() {
+        let mut state = PresentationState::new(deck_of(1), 1200, 300);
+        state.start_timer();
+        assert_eq!(state.timer_phase(), TimerPhase::Talk);
+    }
+
+    #[test]
+    fn start_timer_is_idempotent_and_does_not_reset_the_clock() {
+        let mut state = PresentationState::new(deck_of(1), 1200, 300);
+        state.start_timer();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        state.start_timer(); // second call must be a no-op
+        assert_eq!(
+            state.timer_snapshot().elapsed_secs,
+            1,
+            "a second start_timer() call must not push started_at forward"
+        );
+    }
+
+    #[test]
+    fn start_qa_before_start_timer_does_not_panic_and_charges_zero_overtime() {
+        let mut state = PresentationState::new(deck_of(1), 1200, 300);
+        state.start_qa();
+        let snap = state.timer_snapshot();
+        assert_eq!(snap.phase, TimerPhase::Qa);
+        assert_eq!(snap.qa_budget_secs, Some(300), "no talk time elapsed means no overtime to deduct");
+    }
+
+    #[test]
+    fn start_qa_deducts_overtime_from_the_qa_budget() {
+        // talk_duration_secs = 0 means any elapsed time at all is overtime.
+        let mut state = PresentationState::new(deck_of(1), 0, 300);
+        state.start_timer();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        state.start_qa();
+        assert_eq!(
+            state.timer_snapshot().qa_budget_secs,
+            Some(299),
+            "1s of overtime against a 0s talk budget should shave 1s off the 300s QA budget"
+        );
+    }
+
+    #[test]
+    fn start_qa_saturates_the_budget_at_zero_when_overtime_exceeds_qa_duration() {
+        let mut state = PresentationState::new(deck_of(1), 0, 0);
+        state.start_timer();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        state.start_qa();
+        assert_eq!(state.timer_snapshot().qa_budget_secs, Some(0));
+    }
+
+    #[test]
+    fn start_qa_is_idempotent_and_does_not_recompute_the_budget() {
+        let mut state = PresentationState::new(deck_of(1), 0, 300);
+        state.start_timer();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        state.start_qa();
+        let first_budget = state.timer_snapshot().qa_budget_secs;
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        state.start_qa(); // second call must be a no-op
+        assert_eq!(
+            state.timer_snapshot().qa_budget_secs,
+            first_budget,
+            "a second start_qa() call must not recompute the budget from more elapsed time"
+        );
     }
 }
