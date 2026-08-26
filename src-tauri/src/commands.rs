@@ -53,7 +53,7 @@ fn payload(state: &PresentationState) -> SlideChangedPayload {
         next: state.next_slide().cloned(),
         current_index: state.current_index(),
         slide_count: state.slide_count(),
-        elapsed_seconds: state.elapsed_seconds(),
+        elapsed_seconds: state.timer_snapshot().elapsed_secs,
     }
 }
 
@@ -77,7 +77,7 @@ pub async fn open_presentation(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    let new_state = PresentationState::new(deck);
+    let new_state = PresentationState::new(deck, 0, 0); // TODO: Task 2 will replace with actual talk_duration_secs, qa_duration_secs from caller
     let p = payload(&new_state);
     *state.lock().unwrap() = Some(new_state);
     emit_slide_changed(&app, &p)?;
