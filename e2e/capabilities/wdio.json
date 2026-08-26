@@ -1,0 +1,12 @@
+{
+  "$schema": "../../src-tauri/gen/schemas/desktop-schema.json",
+  "identifier": "wdio",
+  "description": "E2E-testing-only capability, granting the wdio plugin its permissions. Copied into src-tauri/capabilities/ before an E2E build and removed after — the wdio-e2e Cargo feature isn't active in a normal build, so \"wdio:default\" isn't even a recognized permission there and would fail to compile if left in place permanently.",
+  "windows": [
+    "audience",
+    "speaker"
+  ],
+  "permissions": [
+    "wdio:default"
+  ]
+}

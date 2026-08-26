@@ -9,6 +9,16 @@ pub struct MonitorInfo {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    // Work area excludes the menu bar and Dock. A titled, non-fullscreen
+    // window can never cover them — macOS's constrainFrameRect silently
+    // clamps such a window's frame down to this rect when it's shown, so
+    // any window using native decorations must be positioned/sized against
+    // work_area, not the full monitor bounds (which only a borderless or
+    // explicitly-fullscreen window, like the audience window, can occupy).
+    pub work_x: i32,
+    pub work_y: i32,
+    pub work_width: u32,
+    pub work_height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +70,43 @@ pub fn choose_roles(monitors: &[MonitorInfo]) -> WindowPlan {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A titled, non-fullscreen window can never cover the menu bar/Dock —
+/// macOS's constrainFrameRect silently clamps such a window's frame down to
+/// work_area when it's shown (confirmed on real hardware: using the full
+/// monitor bounds here left the speaker window visibly cut off). Pulled out
+/// as a pure function specifically so this property is unit-testable without
+/// a live Tauri window — the original bug (`monitor.width`/`.height` instead
+/// of `.work_width`/`.work_height`) lived entirely in this one calculation
+/// and a real Tauri window would have silently absorbed either version.
+pub fn speaker_rect(monitor: &MonitorInfo) -> Rect {
+    Rect { x: monitor.work_x, y: monitor.work_y, width: monitor.work_width, height: monitor.work_height }
+}
+
+/// Borderless + fullscreen, so it's exempt from the work-area constraint
+/// above and can legitimately cover the whole panel — position (not size)
+/// is all that's needed since `set_fullscreen` takes care of sizing.
+pub fn audience_position(monitor: &MonitorInfo) -> (i32, i32) {
+    (monitor.x, monitor.y)
+}
+
+/// Rehearsal mode: both views split the one available screen's work area
+/// side by side, neither fullscreen.
+pub fn single_screen_rects(screen: &MonitorInfo) -> (Rect, Rect) {
+    let half_width = screen.work_width / 2;
+    let speaker = Rect { x: screen.work_x, y: screen.work_y, width: half_width, height: screen.work_height };
+    let audience =
+        Rect { x: screen.work_x + half_width as i32, y: screen.work_y, width: half_width, height: screen.work_height };
+    (speaker, audience)
+}
+
 // `MonitorInfo` stores raw values from Tauri's `Monitor::position()`/`size()`,
 // which are physical pixels. Positioning windows with the matching Physical*
 // types (instead of Logical*) matters on Retina displays, where physical and
@@ -71,23 +118,25 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
 
     match plan {
         WindowPlan::DualScreen { speaker: speaker_monitor, audience: audience_monitor } => {
-            speaker.set_position(PhysicalPosition::new(speaker_monitor.x, speaker_monitor.y))?;
-            speaker.set_size(PhysicalSize::new(speaker_monitor.width, speaker_monitor.height))?;
+            let rect = speaker_rect(speaker_monitor);
+            speaker.set_position(PhysicalPosition::new(rect.x, rect.y))?;
+            speaker.set_size(PhysicalSize::new(rect.width, rect.height))?;
             speaker.show()?;
 
-            audience.set_position(PhysicalPosition::new(audience_monitor.x, audience_monitor.y))?;
+            let (x, y) = audience_position(audience_monitor);
+            audience.set_position(PhysicalPosition::new(x, y))?;
             audience.set_fullscreen(true)?;
             audience.show()?;
         }
         WindowPlan::SingleScreen { screen } => {
-            // Rehearsal mode: both views on the one available screen, side by
-            // side rather than overlapping, neither fullscreen.
-            speaker.set_position(PhysicalPosition::new(screen.x, screen.y))?;
-            speaker.set_size(PhysicalSize::new(screen.width / 2, screen.height))?;
+            let (speaker_rect, audience_rect) = single_screen_rects(screen);
+
+            speaker.set_position(PhysicalPosition::new(speaker_rect.x, speaker_rect.y))?;
+            speaker.set_size(PhysicalSize::new(speaker_rect.width, speaker_rect.height))?;
             speaker.show()?;
 
-            audience.set_position(PhysicalPosition::new(screen.x + (screen.width / 2) as i32, screen.y))?;
-            audience.set_size(PhysicalSize::new(screen.width / 2, screen.height))?;
+            audience.set_position(PhysicalPosition::new(audience_rect.x, audience_rect.y))?;
+            audience.set_size(PhysicalSize::new(audience_rect.width, audience_rect.height))?;
             audience.set_fullscreen(false)?;
             audience.show()?;
         }
@@ -97,7 +146,7 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
 
 fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
     let window = app.get_webview_window("speaker").expect("speaker window must exist");
-    Ok(window
+    let mut monitors: Vec<MonitorInfo> = window
         .available_monitors()?
         .into_iter()
         .map(|m| MonitorInfo {
@@ -106,8 +155,32 @@ fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
             y: m.position().y,
             width: m.size().width,
             height: m.size().height,
+            work_x: m.work_area().position.x,
+            work_y: m.work_area().position.y,
+            work_width: m.work_area().size.width,
+            work_height: m.work_area().size.height,
         })
-        .collect())
+        .collect();
+    // available_monitors() doesn't guarantee stable ordering across calls.
+    // Sorting gives a canonical order so two calls describing the same
+    // physical layout always compare equal — otherwise
+    // watch_for_display_changes spuriously detects "changes" every poll
+    // (confirmed on real hardware: this alone caused apply_plan to be
+    // re-invoked ~3x per second, racing concurrent set_position/set_size
+    // calls on the same window and corrupting its frame nondeterministically)
+    // and also made which external monitor becomes "audience" flip randomly
+    // between polls when two are otherwise indistinguishable.
+    monitors.sort_by_key(|m| (m.x, m.y, m.width, m.height, m.name.clone()));
+    Ok(monitors)
+}
+
+// Only the monitor's identity/bounds — not work_area, which legitimately
+// fluctuates in real time whenever an auto-hiding Dock shows or hides
+// (confirmed on real hardware: work_height alone flip-flopped between two
+// values every ~1s poll with nothing physically reconnected). Reacting to
+// that would jitter-resize the speaker window every time the Dock peeks out.
+fn topology(monitors: &[MonitorInfo]) -> Vec<(String, i32, i32, u32, u32)> {
+    monitors.iter().map(|m| (m.name.clone(), m.x, m.y, m.width, m.height)).collect()
 }
 
 /// ponytail: polls every second instead of subscribing to macOS's
@@ -117,17 +190,18 @@ fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
 /// native notification subscription if 1s ever proves too slow in practice.
 pub fn watch_for_display_changes(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut last_monitors = current_monitors(&app).unwrap_or_default();
+        let mut last_topology = topology(&current_monitors(&app).unwrap_or_default());
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let monitors = match current_monitors(&app) {
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            if monitors != last_monitors {
+            let new_topology = topology(&monitors);
+            if new_topology != last_topology {
                 let plan = choose_roles(&monitors);
                 let _ = apply_plan(&app, &plan);
-                last_monitors = monitors;
+                last_topology = new_topology;
             }
         }
     });
@@ -147,8 +221,61 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 mod tests {
     use super::*;
 
+    fn monitor_with_work_area(full: (i32, i32, u32, u32), work: (i32, i32, u32, u32)) -> MonitorInfo {
+        MonitorInfo {
+            name: "Monitor".into(),
+            x: full.0,
+            y: full.1,
+            width: full.2,
+            height: full.3,
+            work_x: work.0,
+            work_y: work.1,
+            work_width: work.2,
+            work_height: work.3,
+        }
+    }
+
+    #[test]
+    fn speaker_rect_uses_work_area_not_full_monitor_bounds() {
+        // Reproduces the real bug: a titled window sized to the FULL monitor
+        // (3456x2234) got silently clamped by macOS to the work area when
+        // shown, cutting it off. speaker_rect must return the work area.
+        let builtin = monitor_with_work_area((0, 0, 3456, 2234), (0, 66, 3456, 1924));
+        assert_eq!(speaker_rect(&builtin), Rect { x: 0, y: 66, width: 3456, height: 1924 });
+    }
+
+    #[test]
+    fn single_screen_rects_split_the_work_area_not_full_bounds() {
+        let screen = monitor_with_work_area((0, 0, 2000, 1200), (0, 40, 1800, 1100));
+        let (speaker, audience) = single_screen_rects(&screen);
+        assert_eq!(speaker, Rect { x: 0, y: 40, width: 900, height: 1100 });
+        assert_eq!(audience, Rect { x: 900, y: 40, width: 900, height: 1100 });
+    }
+
+    #[test]
+    fn topology_ignores_work_area_so_dock_auto_hide_is_not_mistaken_for_a_display_change() {
+        // Reproduces the real bug: NSScreen.visibleFrame legitimately
+        // fluctuates in real time as an auto-hiding Dock shows/hides, with
+        // nothing physically reconnected. The watcher must not treat that as
+        // a topology change, or it re-lays-out (and jitters) the window
+        // every time the Dock peeks out.
+        let dock_visible = monitor_with_work_area((0, 0, 3456, 2234), (0, 66, 3456, 1924));
+        let dock_hidden = monitor_with_work_area((0, 0, 3456, 2234), (0, 66, 3456, 2168));
+        assert_eq!(topology(&[dock_visible]), topology(&[dock_hidden]));
+    }
+
     fn monitor(name: &str, x: i32, y: i32, w: u32, h: u32) -> MonitorInfo {
-        MonitorInfo { name: name.into(), x, y, width: w, height: h }
+        MonitorInfo {
+            name: name.into(),
+            x,
+            y,
+            width: w,
+            height: h,
+            work_x: x,
+            work_y: y,
+            work_width: w,
+            work_height: h,
+        }
     }
 
     #[test]

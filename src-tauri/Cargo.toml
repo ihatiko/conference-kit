@@ -32,7 +32,20 @@ pptx2html-core = { git = "https://github.com/kim62210/pptx2html-turbo", tag = "v
 charming = { version = "0.6", features = ["ssr", "ssr-raster"] }
 tokio = { version = "1", features = ["time"] }
 tauri-plugin-dialog = "2"
+# E2E testing only (WebdriverIO's @wdio/tauri-service, embedded provider for
+# macOS). Optional + feature-gated rather than #[cfg(debug_assertions)]:
+# WDIO's own docs require a --release build for realistic test timing, and
+# debug_assertions is off in --release, so that gate would never activate.
+# Build for E2E with `cargo build --release --features wdio-e2e`; a normal
+# `tauri build`/`tauri dev` never enables the feature, so it's absent from
+# anything actually shipped.
+tauri-plugin-wdio-webdriver = { version = "1", optional = true }
+tauri-plugin-wdio = { version = "1", optional = true }
+
+[features]
+wdio-e2e = ["dep:tauri-plugin-wdio-webdriver", "dep:tauri-plugin-wdio"]
 
 [dev-dependencies]
 printpdf = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 

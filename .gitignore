@@ -4,3 +4,5 @@ dist
 dist-ssr
 *.local
 .DS_Store
+logs/
+src-tauri/capabilities/wdio.json

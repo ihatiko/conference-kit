@@ -38,5 +38,8 @@ export default defineConfig(async () => ({
   },
   test: {
     environment: "jsdom",
+    // e2e/ holds WebdriverIO specs (run via `npx wdio run e2e/wdio.conf.js`),
+    // not vitest — they use `describe`/`it` globals from a different runner.
+    exclude: ["**/node_modules/**", "e2e/**"],
   },
 }));

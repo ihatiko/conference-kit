@@ -3,7 +3,7 @@ use crate::deck::{Slide, SlideContent};
 use crate::pipeline::PipelineError;
 use pdfium_render::prelude::*;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// Notes-page PDF exports are portrait; ordinary slide decks are landscape.
 /// ponytail: aspect-ratio heuristic, not a content-based detector — upgrade
@@ -59,7 +59,16 @@ fn pdfium_instance() -> Result<&'static Pdfium, PipelineError> {
         .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))
 }
 
+/// Confirmed via a real macOS crash report (EXC_BAD_ACCESS inside
+/// libpdfium.dylib) that two threads calling render_pdf() at the same time
+/// segfaults the native library — "thread_safe" in pdfium-render only means
+/// the Rust wrapper can be *moved* between threads safely, not that the
+/// underlying C library tolerates concurrent calls. Every render_pdf() call
+/// must serialize on this lock, not just the one-time bind.
+static PDFIUM_CALL_LOCK: Mutex<()> = Mutex::new(());
+
 pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
+    let _guard = PDFIUM_CALL_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let pdfium = pdfium_instance()?;
 
     let document = pdfium
@@ -168,6 +177,31 @@ mod tests {
 
         assert!(first.is_ok(), "first render_pdf call should succeed: {:?}", first.err());
         assert!(second.is_ok(), "second render_pdf call should succeed: {:?}", second.err());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_pdf_survives_true_concurrent_calls_from_multiple_threads() {
+        // Reproduces a real crash: a macOS crash report showed EXC_BAD_ACCESS
+        // inside libpdfium.dylib itself when two threads called render_pdf()
+        // at the same time. pdfium-render's "thread_safe" feature only
+        // guarantees the wrapper can move between threads, not that the
+        // underlying C library tolerates true concurrent calls.
+        let dir = std::env::temp_dir().join(format!("presenter-kit-test-concurrent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("one-page.pdf");
+        write_test_pdf(&pdf_path, &[(960.0, 540.0)]);
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let path = pdf_path.clone();
+                std::thread::spawn(move || render_pdf(&path).is_ok())
+            })
+            .collect();
+
+        let all_ok = handles.into_iter().all(|h| h.join().unwrap());
+        assert!(all_ok, "every concurrent render_pdf() call should succeed without crashing");
 
         std::fs::remove_dir_all(&dir).ok();
     }
