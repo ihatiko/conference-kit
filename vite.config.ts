@@ -38,13 +38,7 @@ export default defineConfig(async () => ({
   },
   test: {
     environment: "jsdom",
-    globals: true,
     setupFiles: ["vitest.setup.ts"],
-    environmentOptions: {
-      jsdom: {
-        url: "http://localhost",
-      },
-    },
     // e2e/ holds WebdriverIO specs (run via `npx wdio run e2e/wdio.conf.js`),
     // not vitest — they use `describe`/`it` globals from a different runner.
     exclude: ["**/node_modules/**", "e2e/**"],
