@@ -1,6 +1,6 @@
 use crate::deck::{Slide, SlideContent};
 use crate::pipeline;
-use crate::presentation::PresentationState;
+use crate::presentation::{PresentationState, TimerSnapshot};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Serialize;
 use std::sync::Mutex;
@@ -42,7 +42,7 @@ pub struct SlideChangedPayload {
     pub next: Option<Slide>,
     pub current_index: usize,
     pub slide_count: usize,
-    pub elapsed_seconds: u64,
+    pub timer: TimerSnapshot,
 }
 
 pub type SharedPresentation = Mutex<Option<PresentationState>>;
@@ -53,7 +53,7 @@ fn payload(state: &PresentationState) -> SlideChangedPayload {
         next: state.next_slide().cloned(),
         current_index: state.current_index(),
         slide_count: state.slide_count(),
-        elapsed_seconds: state.timer_snapshot().elapsed_secs,
+        timer: state.timer_snapshot(),
     }
 }
 
@@ -70,6 +70,8 @@ fn emit_slide_changed(app: &AppHandle, payload: &SlideChangedPayload) -> Result<
 #[tauri::command]
 pub async fn open_presentation(
     path: String,
+    talk_duration_secs: u64,
+    qa_duration_secs: u64,
     app: AppHandle,
     state: State<'_, SharedPresentation>,
 ) -> Result<SlideChangedPayload, String> {
@@ -77,11 +79,31 @@ pub async fn open_presentation(
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    let new_state = PresentationState::new(deck, 0, 0); // TODO: Task 2 will replace with actual talk_duration_secs, qa_duration_secs from caller
+    let new_state = PresentationState::new(deck, talk_duration_secs, qa_duration_secs);
     let p = payload(&new_state);
     *state.lock().unwrap() = Some(new_state);
     emit_slide_changed(&app, &p)?;
     Ok(p)
+}
+
+#[tauri::command]
+pub fn start_timer(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, String> {
+    let mut guard = state.lock().unwrap();
+    let s = guard.as_mut().ok_or("no presentation open")?;
+    s.start_timer();
+    let snapshot = s.timer_snapshot();
+    app.emit("timer-changed", &snapshot).map_err(|e| e.to_string())?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn start_qa(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, String> {
+    let mut guard = state.lock().unwrap();
+    let s = guard.as_mut().ok_or("no presentation open")?;
+    s.start_qa();
+    let snapshot = s.timer_snapshot();
+    app.emit("timer-changed", &snapshot).map_err(|e| e.to_string())?;
+    Ok(snapshot)
 }
 
 #[tauri::command]

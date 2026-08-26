@@ -30,6 +30,8 @@ pub fn run() {
             commands::prev_slide,
             commands::go_to_slide,
             commands::get_deck_summary,
+            commands::start_timer,
+            commands::start_qa,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
