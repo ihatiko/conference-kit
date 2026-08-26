@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { loadDefaultDurationsMin, parseDurationMinutes, saveDurationsMin } from "./timer-settings";
+
+const settingsOverlay = document.getElementById("timer-settings-overlay")!;
+const talkInput = document.getElementById("timer-settings-talk") as HTMLInputElement;
+const qaInput = document.getElementById("timer-settings-qa") as HTMLInputElement;
+const settingsError = document.getElementById("timer-settings-error")!;
+const cancelButton = document.getElementById("timer-settings-cancel")!;
+const continueButton = document.getElementById("timer-settings-continue")!;
 
 export function pipelineErrorToUserMessage(rawError: string): string {
   if (rawError.includes("Keynote is not installed")) {
@@ -14,9 +22,45 @@ export function pipelineErrorToUserMessage(rawError: string): string {
   return `Не удалось открыть файл: ${rawError}`;
 }
 
+function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number } | null> {
+  const { talkMin, qaMin } = loadDefaultDurationsMin();
+  talkInput.value = String(talkMin);
+  qaInput.value = String(qaMin);
+  settingsError.textContent = "";
+  settingsOverlay.classList.add("modal-open");
+
+  return new Promise((resolve) => {
+    function cleanup() {
+      settingsOverlay.classList.remove("modal-open");
+      continueButton.removeEventListener("click", onContinue);
+      cancelButton.removeEventListener("click", onCancel);
+    }
+    function onCancel() {
+      cleanup();
+      resolve(null);
+    }
+    function onContinue() {
+      const talkMin = parseDurationMinutes(talkInput.value);
+      const qaMin = parseDurationMinutes(qaInput.value);
+      if (talkMin === null || qaMin === null) {
+        settingsError.textContent = "Введите положительное целое число минут.";
+        return;
+      }
+      saveDurationsMin(talkMin, qaMin);
+      cleanup();
+      resolve({ talkMin, qaMin });
+    }
+    continueButton.addEventListener("click", onContinue);
+    cancelButton.addEventListener("click", onCancel);
+  });
+}
+
 export async function openPresentationFlow(
   onError: (message: string) => void
 ): Promise<{ filename: string } | null> {
+  const durations = await showTimerSettingsModal();
+  if (!durations) return null;
+
   // A missing `title` makes tauri-plugin-dialog's open() take ~2s to appear
   // on macOS (widely reported: https://github.com/tauri-apps/tauri/issues/6675
   // — community-verified fix is exactly this, an explicit title).
@@ -28,7 +72,11 @@ export async function openPresentationFlow(
   if (!path || Array.isArray(path)) return null;
 
   try {
-    await invoke("open_presentation", { path });
+    await invoke("open_presentation", {
+      path,
+      talkDurationSecs: durations.talkMin * 60,
+      qaDurationSecs: durations.qaMin * 60,
+    });
     const filename = path.split(/[\\/]/).pop() ?? path;
     return { filename };
   } catch (e) {
