@@ -56,7 +56,7 @@
       .modal-overlay.modal-open { display: flex; }
       .modal {
         background: #161a21; border: 1px solid #262c36; border-radius: 14px;
-        padding: 24px; width: 280px; display: flex; flex-direction: column; gap: 14px;
+        padding: 24px; width: 360px; display: flex; flex-direction: column; gap: 14px;
       }
       .modal-title { font-size: 15px; font-weight: 650; }
       .modal-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: #c7ccd4; }
@@ -84,6 +84,27 @@
         background: #35c7c2; border: 1px solid #35c7c2; color: #0b1013;
         font-size: 13px; font-weight: 650; padding: 8px 14px; border-radius: 9px;
         cursor: pointer; font-family: inherit;
+      }
+      .modal-button-primary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+      .modal-file-button {
+        display: block; width: 100%; text-align: left;
+        background: #101318; border: 1px solid #333a46; border-radius: 8px;
+        color: #7d8695; padding: 8px 10px; font-size: 13px; font-family: inherit;
+        cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      }
+      .modal-file-button:hover { border-color: #465067; }
+      .modal-file-button.file-chosen { color: #eef1f5; border-color: #35c7c2; }
+
+      .layout-preview {
+        display: grid; gap: 4px; height: 110px;
+        padding: 8px; border: 1px solid #262c36; border-radius: 10px; background: #101318;
+      }
+      .layout-preview-box {
+        border-radius: 6px; background: #1c222b; border: 1px solid #333a46;
+        display: flex; align-items: center; justify-content: center;
+        font-size: 9px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+        color: #7d8695; text-align: center; padding: 2px; min-width: 0; min-height: 0;
       }
 
       #open-button {
@@ -194,6 +215,10 @@
       <div class="modal">
         <div class="modal-title">Настройки таймера</div>
         <label class="modal-field">
+          <span>Файл презентации</span>
+          <button id="timer-settings-file-button" type="button" class="modal-file-button">Выбрать файл…</button>
+        </label>
+        <label class="modal-field">
           <span>Длительность доклада, мин</span>
           <input id="timer-settings-talk" type="number" min="1" step="1" />
         </label>
@@ -209,6 +234,11 @@
             <option value="compact">Компактная (без текущего слайда)</option>
           </select>
         </label>
+        <div class="layout-preview" id="layout-preview">
+          <div class="layout-preview-box" id="layout-preview-current" style="grid-area: current;">Текущий</div>
+          <div class="layout-preview-box" style="grid-area: next;">Следующий</div>
+          <div class="layout-preview-box" style="grid-area: notes;">Тезисы</div>
+        </div>
         <div id="timer-settings-error" class="modal-error"></div>
         <div class="modal-actions">
           <button id="timer-settings-cancel" type="button" class="modal-button-secondary">Отмена</button>

@@ -2,15 +2,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { loadDefaultDurationsMin, parseDurationMinutes, saveDurationsMin } from "./timer-settings";
 import { loadGridPreset, saveGridPreset } from "./grid-settings";
+import { computeGridLayout } from "./grid-layout";
 import type { GridPreset } from "./grid-layout";
 
 const settingsOverlay = document.getElementById("timer-settings-overlay")!;
+const fileButton = document.getElementById("timer-settings-file-button")!;
 const talkInput = document.getElementById("timer-settings-talk") as HTMLInputElement;
 const qaInput = document.getElementById("timer-settings-qa") as HTMLInputElement;
 const gridSelect = document.getElementById("timer-settings-grid") as HTMLSelectElement;
+const layoutPreview = document.getElementById("layout-preview")!;
+const layoutPreviewCurrent = document.getElementById("layout-preview-current")!;
 const settingsError = document.getElementById("timer-settings-error")!;
 const cancelButton = document.getElementById("timer-settings-cancel")!;
-const continueButton = document.getElementById("timer-settings-continue")!;
+const continueButton = document.getElementById("timer-settings-continue") as HTMLButtonElement;
 
 export function pipelineErrorToUserMessage(rawError: string): string {
   if (rawError.includes("Keynote is not installed")) {
@@ -25,25 +29,60 @@ export function pipelineErrorToUserMessage(rawError: string): string {
   return `Не удалось открыть файл: ${rawError}`;
 }
 
-function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gridPreset: GridPreset } | null> {
+// Preview always assumes notes are present so all three blocks show — the
+// actual per-slide notes state is unknown until a file is open.
+function updateLayoutPreview(): void {
+  const preset = gridSelect.value as GridPreset;
+  const layout = computeGridLayout(preset, true);
+  layoutPreview.style.gridTemplateColumns = layout.gridTemplateColumns;
+  layoutPreview.style.gridTemplateRows = layout.gridTemplateRows;
+  layoutPreview.style.gridTemplateAreas = layout.gridTemplateAreas;
+  layoutPreviewCurrent.classList.toggle("hidden", preset === "compact");
+}
+
+function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gridPreset: GridPreset; path: string } | null> {
   const { talkMin, qaMin } = loadDefaultDurationsMin();
   talkInput.value = String(talkMin);
   qaInput.value = String(qaMin);
   gridSelect.value = loadGridPreset();
+  updateLayoutPreview();
   settingsError.textContent = "";
+  fileButton.textContent = "Выбрать файл…";
+  fileButton.classList.remove("file-chosen");
+  continueButton.disabled = true;
   settingsOverlay.classList.add("modal-open");
+
+  let chosenPath: string | null = null;
 
   return new Promise((resolve) => {
     function cleanup() {
       settingsOverlay.classList.remove("modal-open");
       continueButton.removeEventListener("click", onContinue);
       cancelButton.removeEventListener("click", onCancel);
+      fileButton.removeEventListener("click", onChooseFile);
+      gridSelect.removeEventListener("change", updateLayoutPreview);
+    }
+    async function onChooseFile() {
+      // A missing `title` makes tauri-plugin-dialog's open() take ~2s to appear
+      // on macOS (widely reported: https://github.com/tauri-apps/tauri/issues/6675
+      // — community-verified fix is exactly this, an explicit title).
+      const path = await open({
+        multiple: false,
+        title: "Открыть презентацию",
+        filters: [{ name: "Presentations", extensions: ["pdf", "pptx", "pptm", "key"] }],
+      });
+      if (!path || Array.isArray(path)) return;
+      chosenPath = path;
+      fileButton.textContent = path.split(/[\\/]/).pop() ?? path;
+      fileButton.classList.add("file-chosen");
+      continueButton.disabled = false;
     }
     function onCancel() {
       cleanup();
       resolve(null);
     }
     function onContinue() {
+      if (!chosenPath) return;
       const talkMin = parseDurationMinutes(talkInput.value);
       const qaMin = parseDurationMinutes(qaInput.value);
       if (talkMin === null || qaMin === null) {
@@ -54,37 +93,29 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gri
       saveDurationsMin(talkMin, qaMin);
       saveGridPreset(gridPreset);
       cleanup();
-      resolve({ talkMin, qaMin, gridPreset });
+      resolve({ talkMin, qaMin, gridPreset, path: chosenPath });
     }
     continueButton.addEventListener("click", onContinue);
     cancelButton.addEventListener("click", onCancel);
+    fileButton.addEventListener("click", onChooseFile);
+    gridSelect.addEventListener("change", updateLayoutPreview);
   });
 }
 
 export async function openPresentationFlow(
   onError: (message: string) => void
 ): Promise<{ filename: string; gridPreset: GridPreset } | null> {
-  const durations = await showTimerSettingsModal();
-  if (!durations) return null;
-
-  // A missing `title` makes tauri-plugin-dialog's open() take ~2s to appear
-  // on macOS (widely reported: https://github.com/tauri-apps/tauri/issues/6675
-  // — community-verified fix is exactly this, an explicit title).
-  const path = await open({
-    multiple: false,
-    title: "Открыть презентацию",
-    filters: [{ name: "Presentations", extensions: ["pdf", "pptx", "pptm", "key"] }],
-  });
-  if (!path || Array.isArray(path)) return null;
+  const result = await showTimerSettingsModal();
+  if (!result) return null;
 
   try {
     await invoke("open_presentation", {
-      path,
-      talkDurationSecs: durations.talkMin * 60,
-      qaDurationSecs: durations.qaMin * 60,
+      path: result.path,
+      talkDurationSecs: result.talkMin * 60,
+      qaDurationSecs: result.qaMin * 60,
     });
-    const filename = path.split(/[\\/]/).pop() ?? path;
-    return { filename, gridPreset: durations.gridPreset };
+    const filename = result.path.split(/[\\/]/).pop() ?? result.path;
+    return { filename, gridPreset: result.gridPreset };
   } catch (e) {
     onError(pipelineErrorToUserMessage(String(e)));
     return null;
