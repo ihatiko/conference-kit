@@ -4,6 +4,8 @@ import { renderSlideInto } from "./src/shared/render-slide";
 import { keyToAction } from "./src/shared/keymap";
 import { openPresentationFlow } from "./src/open-presentation";
 import { computeRemainingSeconds, formatRemaining } from "./src/timer";
+import { computeGridLayout } from "./src/grid-layout";
+import type { GridPreset } from "./src/grid-layout";
 import type { SlideChangedPayload, SlideLike, TimerSnapshot } from "./src/shared/types";
 
 // E2E testing bridge (@wdio/tauri-service). No-ops without the wdio-e2e
@@ -11,8 +13,10 @@ import type { SlideChangedPayload, SlideLike, TimerSnapshot } from "./src/shared
 // `tauri dev`/`tauri build`.
 import("@wdio/tauri-plugin").catch(() => {});
 
+const bodyEl = document.querySelector(".body") as HTMLElement;
+const currentSlideEl = document.getElementById("current-slide")!;
+const currentColEl = document.getElementById("current-col")!;
 const nextSlideEl = document.getElementById("next-slide")!;
-const nextColEl = document.getElementById("next-col")!;
 const notesEl = document.getElementById("notes")!;
 const notesColEl = document.getElementById("notes-col")!;
 const timerEl = document.getElementById("timer")!;
@@ -30,6 +34,18 @@ let currentIndex = 0;
 let lastSnapshot: TimerSnapshot | null = null;
 let lastReceivedAtMs = 0;
 let qaAutoStartRequested = false;
+
+let gridPreset: GridPreset = "grid";
+
+function applyGridLayout(hasNotes: boolean) {
+  const layout = computeGridLayout(gridPreset, hasNotes);
+  bodyEl.style.gridTemplateColumns = layout.gridTemplateColumns;
+  bodyEl.style.gridTemplateRows = layout.gridTemplateRows;
+  bodyEl.style.gridTemplateAreas = layout.gridTemplateAreas;
+  currentColEl.classList.toggle("hidden", gridPreset === "compact");
+}
+
+applyGridLayout(false);
 
 export async function loadThumbnails(): Promise<void> {
   thumbnails = await invoke<SlideLike[]>("get_deck_summary");
@@ -83,11 +99,13 @@ setInterval(renderTimer, 1000);
 listen<SlideChangedPayload>("slide-changed", (event) => {
   const { current, next, current_index, slide_count, timer } = event.payload;
   currentIndex = current_index;
+  renderSlideInto(currentSlideEl, current);
+  addSlideNumberBadge(currentSlideEl, current_index + 1, "next-slide-number");
   renderSlideInto(nextSlideEl, next);
   if (next) addSlideNumberBadge(nextSlideEl, current_index + 2, "next-slide-number");
   notesEl.textContent = current.notes ?? "";
   notesColEl.classList.toggle("hidden", !current.notes);
-  nextColEl.classList.toggle("next-col-full", !current.notes);
+  applyGridLayout(!!current.notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
   applyTimerSnapshot(timer);
@@ -120,6 +138,7 @@ openButton.addEventListener("click", () => {
     if (result) {
       errorBanner.style.display = "none";
       filenameEl.textContent = result.filename;
+      gridPreset = result.gridPreset;
       void loadThumbnails();
     }
   });
