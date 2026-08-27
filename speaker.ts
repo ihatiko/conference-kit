@@ -13,6 +13,7 @@ import("@wdio/tauri-plugin").catch(() => {});
 
 const nextSlideEl = document.getElementById("next-slide")!;
 const notesEl = document.getElementById("notes")!;
+const notesColEl = document.getElementById("notes-col")!;
 const timerEl = document.getElementById("timer")!;
 const timerStartButton = document.getElementById("timer-start-button")!;
 const timerQaButton = document.getElementById("timer-qa-button")!;
@@ -34,12 +35,20 @@ export async function loadThumbnails(): Promise<void> {
   renderThumbnails(currentIndex);
 }
 
+function addSlideNumberBadge(container: HTMLElement, number: number, className: string): void {
+  const badge = document.createElement("div");
+  badge.className = className;
+  badge.textContent = String(number);
+  container.appendChild(badge);
+}
+
 function renderThumbnails(currentIndex: number) {
   thumbnailsEl.innerHTML = "";
   thumbnails.forEach((slide, i) => {
     const thumb = document.createElement("div");
     thumb.className = i === currentIndex ? "thumb thumb-active" : "thumb";
     renderSlideInto(thumb, slide);
+    addSlideNumberBadge(thumb, i + 1, "slide-number-badge");
     thumb.addEventListener("click", () => {
       void invoke("go_to_slide", { index: i });
     });
@@ -74,8 +83,9 @@ listen<SlideChangedPayload>("slide-changed", (event) => {
   const { current, next, current_index, slide_count, timer } = event.payload;
   currentIndex = current_index;
   renderSlideInto(nextSlideEl, next);
+  if (next) addSlideNumberBadge(nextSlideEl, current_index + 2, "next-slide-number");
   notesEl.textContent = current.notes ?? "";
-  notesEl.classList.toggle("hidden", !current.notes);
+  notesColEl.classList.toggle("hidden", !current.notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
   applyTimerSnapshot(timer);
