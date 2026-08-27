@@ -75,6 +75,7 @@ listen<SlideChangedPayload>("slide-changed", (event) => {
   currentIndex = current_index;
   renderSlideInto(nextSlideEl, next);
   notesEl.textContent = current.notes ?? "";
+  notesEl.classList.toggle("hidden", !current.notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
   applyTimerSnapshot(timer);
