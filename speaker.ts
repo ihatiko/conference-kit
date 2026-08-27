@@ -59,6 +59,12 @@ function addSlideNumberBadge(container: HTMLElement, number: number, className: 
   container.appendChild(badge);
 }
 
+function updateActiveThumbnail(currentIndex: number): void {
+  Array.from(thumbnailsEl.children).forEach((child, i) => {
+    child.classList.toggle("thumb-active", i === currentIndex);
+  });
+}
+
 function renderThumbnails(currentIndex: number) {
   thumbnailsEl.innerHTML = "";
   thumbnails.forEach((slide, i) => {
@@ -110,7 +116,7 @@ listen<SlideChangedPayload>("slide-changed", (event) => {
   notesEl.textContent = current.notes ?? "";
   applyGridLayout(deck_has_notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
-  renderThumbnails(current_index);
+  updateActiveThumbnail(current_index);
   applyTimerSnapshot(timer);
 });
 

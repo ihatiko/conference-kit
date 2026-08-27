@@ -90,12 +90,41 @@ fn extract_text_runs(notes_xml: &str) -> String {
     // No trim_text here: whitespace inside <a:t> is significant and must
     // survive verbatim across concatenated runs (e.g. a trailing space
     // before the next <a:r>).
+    //
+    // A notes page's shape tree isn't just the notes text: PowerPoint also
+    // puts a slide-image placeholder there, and a slide-number/date/footer
+    // placeholder whose <a:fld> caches its rendered value as plain <a:t>
+    // text (e.g. literally "24"). Only the shape marked `<p:ph type="body"`
+    // is the actual notes text box — everything else must be skipped, or a
+    // slide with no real notes but a visible page number reads as "has
+    // notes".
     let mut reader = Reader::from_str(notes_xml);
     let mut text = String::new();
     let mut in_run_text = false;
+    let mut in_shape = false;
+    let mut shape_is_notes_body = false;
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) if e.name().as_ref() == b"a:t" => in_run_text = true,
+            Ok(Event::Start(e)) if e.name().as_ref() == b"p:sp" => {
+                in_shape = true;
+                shape_is_notes_body = false;
+            }
+            Ok(Event::End(e)) if e.name().as_ref() == b"p:sp" => {
+                in_shape = false;
+                shape_is_notes_body = false;
+            }
+            Ok(Event::Empty(e)) | Ok(Event::Start(e))
+                if in_shape && e.name().as_ref() == b"p:ph" =>
+            {
+                let is_body = e
+                    .attributes()
+                    .flatten()
+                    .any(|a| a.key.as_ref() == b"type" && a.value.as_ref() == b"body");
+                if is_body {
+                    shape_is_notes_body = true;
+                }
+            }
+            Ok(Event::Start(e)) if e.name().as_ref() == b"a:t" => in_run_text = shape_is_notes_body,
             Ok(Event::End(e)) if e.name().as_ref() == b"a:t" => in_run_text = false,
             Ok(Event::Text(t)) if in_run_text => {
                 text.push_str(&t.unescape().unwrap_or_default());
@@ -196,9 +225,56 @@ mod tests {
 
         zip.start_file("ppt/notesSlides/notesSlide2.xml", opts).unwrap();
         zip.write_all(br#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-            <p:cSld><p:spTree><p:sp><p:txBody>
-                <a:p><a:r><a:t>Remember to mention the </a:t></a:r><a:r><a:t>benchmark numbers.</a:t></a:r></a:p>
-            </p:txBody></p:sp></p:spTree></p:cSld>
+            <p:cSld><p:spTree>
+                <p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody>
+                    <a:p><a:r><a:t>Remember to mention the </a:t></a:r><a:r><a:t>benchmark numbers.</a:t></a:r></a:p>
+                </p:txBody></p:sp>
+            </p:spTree></p:cSld>
+        </p:notes>"#).unwrap();
+
+        zip.finish().unwrap();
+    }
+
+    /// Builds a one-slide pptx whose notes page has an *empty* body
+    /// placeholder plus a slide-number placeholder — the real-world shape
+    /// PowerPoint always adds to a notes page's footer. The slide-number
+    /// field caches its rendered value as plain `<a:t>` text (here "1"),
+    /// which a naive "grab every <a:t> in the file" extractor would
+    /// mistake for a real note.
+    fn write_test_pptx_with_only_slide_number_placeholder(path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts: FileOptions<()> = FileOptions::default();
+
+        zip.start_file("ppt/presentation.xml", opts).unwrap();
+        zip.write_all(br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+        </p:presentation>"#).unwrap();
+
+        zip.start_file("ppt/_rels/presentation.xml.rels", opts).unwrap();
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+        </Relationships>"#).unwrap();
+
+        zip.start_file("ppt/slides/slide1.xml", opts).unwrap();
+        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>").unwrap();
+
+        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts).unwrap();
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+        </Relationships>"#).unwrap();
+
+        zip.start_file("ppt/notesSlides/notesSlide1.xml", opts).unwrap();
+        zip.write_all(br#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+                <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>
+                <p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody>
+                    <a:p><a:endParaRPr lang="ru-RU" dirty="0"/></a:p>
+                </p:txBody></p:sp>
+                <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldNum" sz="quarter" idx="10"/></p:nvPr></p:nvSpPr><p:txBody>
+                    <a:p><a:fld id="{62FBD427-8304-4799-BB2C-EC4262ACC8B7}" type="slidenum"><a:t>1</a:t></a:fld></a:p>
+                </p:txBody></p:sp>
+            </p:spTree></p:cSld>
         </p:notes>"#).unwrap();
 
         zip.finish().unwrap();
@@ -219,6 +295,20 @@ mod tests {
             notes[1].as_deref(),
             Some("Remember to mention the benchmark numbers.")
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ignores_the_slide_number_placeholders_cached_field_text() {
+        let dir = std::env::temp_dir().join(format!("presenter-kit-notes-slidenum-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.pptx");
+        write_test_pptx_with_only_slide_number_placeholder(&path);
+
+        let notes = extract_notes(&path).expect("extract_notes should succeed");
+
+        assert_eq!(notes, vec![None], "slide-number placeholder text must not count as notes");
 
         std::fs::remove_dir_all(&dir).ok();
     }

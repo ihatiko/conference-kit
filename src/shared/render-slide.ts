@@ -23,6 +23,7 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null)
     // would otherwise stay in their pre-click (often hidden) state forever.
     container.innerHTML = slide.content.markup;
     revealClickGatedElements(container);
+    addFontFallbacks(container);
     ({ scale, offsetX, offsetY } = scalePptxMarkupToFit(container));
   }
 
@@ -106,6 +107,22 @@ function renderOverlay(overlay: Overlay, scale: number, offsetX: number, offsetY
   el.style.width = `${overlay.width_px * scale}px`;
   el.style.height = `${overlay.height_px * scale}px`;
   return el;
+}
+
+// pptx2html-core emits each run's theme font as a single unfallback'd name
+// (e.g. `font-family: 'SB Sans Display Semibold'`), with no generic fallback
+// and no embedded @font-face — the library has no option for either. When
+// that exact font isn't installed on the viewing machine, the browser falls
+// back to its own default (often a serif font), whose different character
+// widths make text overflow the shape PowerPoint originally sized for it.
+// Appending a system-sans fallback only changes rendering when the named
+// font is actually missing — it never affects a font that does resolve.
+function addFontFallbacks(container: HTMLElement): void {
+  container.querySelectorAll<HTMLElement>('[style*="font-family"]').forEach((el) => {
+    if (el.style.fontFamily && !el.style.fontFamily.includes(",")) {
+      el.style.fontFamily += ", -apple-system, 'Segoe UI', Arial, sans-serif";
+    }
+  });
 }
 
 // ponytail: sweeps only the opacity/visibility/display inline-style hidden
