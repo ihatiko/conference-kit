@@ -64,12 +64,14 @@ function renderThumbnails(currentIndex: number) {
   thumbnails.forEach((slide, i) => {
     const thumb = document.createElement("div");
     thumb.className = i === currentIndex ? "thumb thumb-active" : "thumb";
+    // Must be attached to the DOM before renderSlideInto measures it for
+    // pptx scaling (clientWidth/offsetWidth are 0 on a detached element).
+    thumbnailsEl.appendChild(thumb);
     renderSlideInto(thumb, slide);
     addSlideNumberBadge(thumb, i + 1, "slide-number-badge");
     thumb.addEventListener("click", () => {
       void invoke("go_to_slide", { index: i });
     });
-    thumbnailsEl.appendChild(thumb);
   });
 }
 
