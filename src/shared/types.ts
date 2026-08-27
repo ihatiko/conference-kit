@@ -37,4 +37,5 @@ export interface SlideChangedPayload {
   current_index: number;
   slide_count: number;
   timer: TimerSnapshot;
+  deck_has_notes: boolean;
 }

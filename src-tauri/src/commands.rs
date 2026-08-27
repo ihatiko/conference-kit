@@ -43,6 +43,12 @@ pub struct SlideChangedPayload {
     pub current_index: usize,
     pub slide_count: usize,
     pub timer: TimerSnapshot,
+    // Whether *any* slide in the deck has notes — not just the current one.
+    // The speaker-screen grid layout uses this (rather than the current
+    // slide's own notes) to decide whether to reserve space for the notes
+    // column, so the layout doesn't reshape itself slide-to-slide for a deck
+    // where only some slides have notes.
+    pub deck_has_notes: bool,
 }
 
 pub type SharedPresentation = Mutex<Option<PresentationState>>;
@@ -54,6 +60,7 @@ fn payload(state: &PresentationState) -> SlideChangedPayload {
         current_index: state.current_index(),
         slide_count: state.slide_count(),
         timer: state.timer_snapshot(),
+        deck_has_notes: state.deck_slides().iter().any(|s| s.notes.is_some()),
     }
 }
 

@@ -99,7 +99,7 @@ function renderTimer() {
 setInterval(renderTimer, 1000);
 
 listen<SlideChangedPayload>("slide-changed", (event) => {
-  const { current, next, current_index, slide_count, timer } = event.payload;
+  const { current, next, current_index, slide_count, timer, deck_has_notes } = event.payload;
   currentIndex = current_index;
   if (loadGridPreset() !== "compact") {
     renderSlideInto(currentSlideEl, current);
@@ -108,7 +108,7 @@ listen<SlideChangedPayload>("slide-changed", (event) => {
   renderSlideInto(nextSlideEl, next);
   if (next) addSlideNumberBadge(nextSlideEl, current_index + 2, "next-slide-number");
   notesEl.textContent = current.notes ?? "";
-  applyGridLayout(!!current.notes);
+  applyGridLayout(deck_has_notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
   applyTimerSnapshot(timer);
