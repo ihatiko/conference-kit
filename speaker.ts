@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { renderSlideInto } from "./src/shared/render-slide";
+import { renderSlideInto, disposeSlideRender } from "./src/shared/render-slide";
 import { keyToAction } from "./src/shared/keymap";
 import { openPresentationFlow } from "./src/open-presentation";
 import { computeRemainingSeconds, formatRemaining } from "./src/timer";
@@ -66,6 +66,7 @@ function updateActiveThumbnail(currentIndex: number): void {
 }
 
 function renderThumbnails(currentIndex: number) {
+  Array.from(thumbnailsEl.children).forEach((child) => disposeSlideRender(child as HTMLElement));
   thumbnailsEl.innerHTML = "";
   thumbnails.forEach((slide, i) => {
     const thumb = document.createElement("div");
