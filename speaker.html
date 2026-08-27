@@ -97,6 +97,7 @@
       .body { display: flex; gap: 20px; padding: 20px 22px; flex: 1; min-height: 0; }
 
       .next-col { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+      .next-col.next-col-full { width: 100%; }
       .section-label {
         font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
         text-transform: uppercase; color: #7d8695;
@@ -160,7 +161,7 @@
     </div>
     <div id="error-banner"></div>
     <div class="body">
-      <div class="next-col">
+      <div class="next-col" id="next-col">
         <div class="section-label">Следующий слайд</div>
         <div id="next-slide"></div>
       </div>

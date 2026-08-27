@@ -12,6 +12,7 @@ import type { SlideChangedPayload, SlideLike, TimerSnapshot } from "./src/shared
 import("@wdio/tauri-plugin").catch(() => {});
 
 const nextSlideEl = document.getElementById("next-slide")!;
+const nextColEl = document.getElementById("next-col")!;
 const notesEl = document.getElementById("notes")!;
 const notesColEl = document.getElementById("notes-col")!;
 const timerEl = document.getElementById("timer")!;
@@ -86,6 +87,7 @@ listen<SlideChangedPayload>("slide-changed", (event) => {
   if (next) addSlideNumberBadge(nextSlideEl, current_index + 2, "next-slide-number");
   notesEl.textContent = current.notes ?? "";
   notesColEl.classList.toggle("hidden", !current.notes);
+  nextColEl.classList.toggle("next-col-full", !current.notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
   applyTimerSnapshot(timer);
