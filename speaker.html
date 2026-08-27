@@ -88,11 +88,13 @@
       .modal-button-primary:disabled { opacity: 0.45; cursor: not-allowed; }
 
       .modal-file-button {
-        display: block; width: 100%; text-align: left;
+        display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
         background: #101318; border: 1px solid #333a46; border-radius: 8px;
         color: #7d8695; padding: 8px 10px; font-size: 13px; font-family: inherit;
-        cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        cursor: pointer;
       }
+      .modal-file-button svg { flex-shrink: 0; }
+      .modal-file-button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       .modal-file-button:hover { border-color: #465067; }
       .modal-file-button.file-chosen { color: #eef1f5; border-color: #35c7c2; }
 
@@ -216,7 +218,10 @@
         <div class="modal-title">Настройки таймера</div>
         <label class="modal-field">
           <span>Файл презентации</span>
-          <button id="timer-settings-file-button" type="button" class="modal-file-button">Выбрать файл…</button>
+          <button id="timer-settings-file-button" type="button" class="modal-file-button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            <span id="timer-settings-file-label">Выбрать файл…</span>
+          </button>
         </label>
         <label class="modal-field">
           <span>Длительность доклада, мин</span>

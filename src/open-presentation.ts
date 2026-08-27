@@ -7,6 +7,7 @@ import type { GridPreset } from "./grid-layout";
 
 const settingsOverlay = document.getElementById("timer-settings-overlay")!;
 const fileButton = document.getElementById("timer-settings-file-button")!;
+const fileLabel = document.getElementById("timer-settings-file-label")!;
 const talkInput = document.getElementById("timer-settings-talk") as HTMLInputElement;
 const qaInput = document.getElementById("timer-settings-qa") as HTMLInputElement;
 const gridSelect = document.getElementById("timer-settings-grid") as HTMLSelectElement;
@@ -47,7 +48,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gri
   gridSelect.value = loadGridPreset();
   updateLayoutPreview();
   settingsError.textContent = "";
-  fileButton.textContent = "Выбрать файл…";
+  fileLabel.textContent = "Выбрать файл…";
   fileButton.classList.remove("file-chosen");
   continueButton.disabled = true;
   settingsOverlay.classList.add("modal-open");
@@ -73,7 +74,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gri
       });
       if (!path || Array.isArray(path)) return;
       chosenPath = path;
-      fileButton.textContent = path.split(/[\\/]/).pop() ?? path;
+      fileLabel.textContent = path.split(/[\\/]/).pop() ?? path;
       fileButton.classList.add("file-chosen");
       continueButton.disabled = false;
     }
