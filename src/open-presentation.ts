@@ -1,10 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { loadDefaultDurationsMin, parseDurationMinutes, saveDurationsMin } from "./timer-settings";
+import { loadGridPreset, saveGridPreset } from "./grid-settings";
+import type { GridPreset } from "./grid-layout";
 
 const settingsOverlay = document.getElementById("timer-settings-overlay")!;
 const talkInput = document.getElementById("timer-settings-talk") as HTMLInputElement;
 const qaInput = document.getElementById("timer-settings-qa") as HTMLInputElement;
+const gridSelect = document.getElementById("timer-settings-grid") as HTMLSelectElement;
 const settingsError = document.getElementById("timer-settings-error")!;
 const cancelButton = document.getElementById("timer-settings-cancel")!;
 const continueButton = document.getElementById("timer-settings-continue")!;
@@ -22,10 +25,11 @@ export function pipelineErrorToUserMessage(rawError: string): string {
   return `Не удалось открыть файл: ${rawError}`;
 }
 
-function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number } | null> {
+function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gridPreset: GridPreset } | null> {
   const { talkMin, qaMin } = loadDefaultDurationsMin();
   talkInput.value = String(talkMin);
   qaInput.value = String(qaMin);
+  gridSelect.value = loadGridPreset();
   settingsError.textContent = "";
   settingsOverlay.classList.add("modal-open");
 
@@ -46,9 +50,11 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number } | 
         settingsError.textContent = "Введите положительное целое число минут.";
         return;
       }
+      const gridPreset = gridSelect.value as GridPreset;
       saveDurationsMin(talkMin, qaMin);
+      saveGridPreset(gridPreset);
       cleanup();
-      resolve({ talkMin, qaMin });
+      resolve({ talkMin, qaMin, gridPreset });
     }
     continueButton.addEventListener("click", onContinue);
     cancelButton.addEventListener("click", onCancel);
@@ -57,7 +63,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number } | 
 
 export async function openPresentationFlow(
   onError: (message: string) => void
-): Promise<{ filename: string } | null> {
+): Promise<{ filename: string; gridPreset: GridPreset } | null> {
   const durations = await showTimerSettingsModal();
   if (!durations) return null;
 
@@ -78,7 +84,7 @@ export async function openPresentationFlow(
       qaDurationSecs: durations.qaMin * 60,
     });
     const filename = path.split(/[\\/]/).pop() ?? path;
-    return { filename };
+    return { filename, gridPreset: durations.gridPreset };
   } catch (e) {
     onError(pipelineErrorToUserMessage(String(e)));
     return null;
