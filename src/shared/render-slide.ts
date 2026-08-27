@@ -4,6 +4,10 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null)
   container.innerHTML = "";
   if (!slide) return;
 
+  let scale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+
   if (slide.content.kind === "Image") {
     const img = document.createElement("img");
     img.src = `data:image/png;base64,${slide.content.base64_png}`;
@@ -19,21 +23,67 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null)
     // would otherwise stay in their pre-click (often hidden) state forever.
     container.innerHTML = slide.content.markup;
     revealClickGatedElements(container);
+    ({ scale, offsetX, offsetY } = scalePptxMarkupToFit(container));
   }
 
   // Overlays (Task 7/8) composite real video and redrawn charts on top of
   // pptx2html-core's static layout at the pixel position their source shape
-  // occupied — the container needs `position: relative` as the positioning
-  // context for the overlay's `position: absolute`.
+  // occupied. Those positions are in the pptx's native pixel space, so they
+  // need the same scale/offset scalePptxMarkupToFit applied to the slide
+  // canvas above (a no-op scale=1/offset=0 for Image slides, which have no
+  // native-canvas mismatch). The container needs `position: relative` as
+  // the positioning context for the overlay's `position: absolute`.
   if (slide.overlays.length > 0) {
     container.style.position = "relative";
     for (const overlay of slide.overlays) {
-      container.appendChild(renderOverlay(overlay));
+      container.appendChild(renderOverlay(overlay, scale, offsetX, offsetY));
     }
   }
 }
 
-function renderOverlay(overlay: Overlay): HTMLElement {
+// pptx2html-core renders each slide onto a fixed-pixel canvas (`.slide-shell`,
+// explicit inline width/height) designed for a full-page multi-slide gallery.
+// Embedding one slide into an arbitrarily-sized box (a speaker preview, a
+// thumbnail, the audience stage) without rescaling crops it instead of
+// fitting it — CSS alone can't shrink a fixed-px absolutely-positioned tree
+// to an unknown target size, so this measures the native canvas and scales
+// it in JS. Returns what renderOverlay needs to keep overlays aligned with
+// the now-scaled slide underneath them.
+function scalePptxMarkupToFit(container: HTMLElement): { scale: number; offsetX: number; offsetY: number } {
+  const shell = container.querySelector<HTMLElement>(".slide-shell");
+  const outer = container.querySelector<HTMLElement>(".pptx-container");
+  if (!shell || !outer) return { scale: 1, offsetX: 0, offsetY: 0 };
+
+  const nativeWidth = shell.offsetWidth;
+  const nativeHeight = shell.offsetHeight;
+  const boxWidth = container.clientWidth;
+  const boxHeight = container.clientHeight;
+  if (nativeWidth === 0 || nativeHeight === 0 || boxWidth === 0 || boxHeight === 0) {
+    return { scale: 1, offsetX: 0, offsetY: 0 };
+  }
+
+  const scale = Math.min(boxWidth / nativeWidth, boxHeight / nativeHeight);
+  const offsetX = (boxWidth - nativeWidth * scale) / 2;
+  const offsetY = (boxHeight - nativeHeight * scale) / 2;
+
+  outer.style.position = "relative";
+  outer.style.width = "100%";
+  outer.style.height = "100%";
+  outer.style.overflow = "hidden";
+  outer.style.display = "block";
+  outer.style.padding = "0";
+  outer.style.gap = "0";
+
+  shell.style.position = "absolute";
+  shell.style.left = `${offsetX}px`;
+  shell.style.top = `${offsetY}px`;
+  shell.style.transform = `scale(${scale})`;
+  shell.style.transformOrigin = "top left";
+
+  return { scale, offsetX, offsetY };
+}
+
+function renderOverlay(overlay: Overlay, scale: number, offsetX: number, offsetY: number): HTMLElement {
   let el: HTMLElement;
 
   if (overlay.content.kind === "Video") {
@@ -51,10 +101,10 @@ function renderOverlay(overlay: Overlay): HTMLElement {
   }
 
   el.style.position = "absolute";
-  el.style.left = `${overlay.x_px}px`;
-  el.style.top = `${overlay.y_px}px`;
-  el.style.width = `${overlay.width_px}px`;
-  el.style.height = `${overlay.height_px}px`;
+  el.style.left = `${overlay.x_px * scale + offsetX}px`;
+  el.style.top = `${overlay.y_px * scale + offsetY}px`;
+  el.style.width = `${overlay.width_px * scale}px`;
+  el.style.height = `${overlay.height_px * scale}px`;
   return el;
 }
 
