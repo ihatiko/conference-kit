@@ -60,7 +60,7 @@
       }
       .modal-title { font-size: 15px; font-weight: 650; }
       .modal-field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: #c7ccd4; }
-      .modal-field input {
+      .modal-field input, .modal-field select {
         background: #101318; border: 1px solid #333a46; border-radius: 8px;
         color: #eef1f5; padding: 8px 10px; font-size: 14px; font-family: inherit;
       }
@@ -94,21 +94,25 @@
         border-bottom: 1px solid #262c36;
       }
 
-      .body { display: flex; gap: 20px; padding: 20px 22px; flex: 1; min-height: 0; }
+      .body {
+        display: grid;
+        gap: 20px; padding: 20px 22px; flex: 1; min-height: 0;
+      }
 
-      .next-col { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-      .next-col.next-col-full { width: 100%; }
+      .slide-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+      .current-col { grid-area: current; }
+      .next-col { grid-area: next; }
       .section-label {
         font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
         text-transform: uppercase; color: #7d8695;
       }
-      #next-slide {
+      .slide-preview {
         position: relative; border-radius: 14px; overflow: hidden;
         border: 1px solid #262c36; aspect-ratio: 16/9; background: #161a21;
       }
-      #next-slide img, #next-slide > *:not(.next-slide-number) { width: 100%; height: 100%; }
+      .slide-preview img, .slide-preview > *:not(.next-slide-number) { width: 100%; height: 100%; }
 
-      .notes-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+      .notes-col { grid-area: notes; min-width: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
       #notes {
         flex: 1; min-height: 0; overflow-y: auto;
         border: 1px solid #262c36; border-radius: 14px; background: #161a21;
@@ -161,9 +165,13 @@
     </div>
     <div id="error-banner"></div>
     <div class="body">
-      <div class="next-col" id="next-col">
+      <div class="current-col slide-col" id="current-col">
+        <div class="section-label">Текущий слайд</div>
+        <div id="current-slide" class="slide-preview"></div>
+      </div>
+      <div class="next-col slide-col" id="next-col">
         <div class="section-label">Следующий слайд</div>
-        <div id="next-slide"></div>
+        <div id="next-slide" class="slide-preview"></div>
       </div>
       <div class="notes-col hidden" id="notes-col">
         <div class="section-label">Тезисы</div>
@@ -181,6 +189,14 @@
         <label class="modal-field">
           <span>Длительность QA, мин</span>
           <input id="timer-settings-qa" type="number" min="1" step="1" />
+        </label>
+        <label class="modal-field">
+          <span>Раскладка экрана</span>
+          <select id="timer-settings-grid">
+            <option value="grid">Сетка 2×2</option>
+            <option value="single-column">Одна колонка</option>
+            <option value="compact">Компактная (без текущего слайда)</option>
+          </select>
         </label>
         <div id="timer-settings-error" class="modal-error"></div>
         <div class="modal-actions">
