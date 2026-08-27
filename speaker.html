@@ -64,6 +64,15 @@
         background: #101318; border: 1px solid #333a46; border-radius: 8px;
         color: #eef1f5; padding: 8px 10px; font-size: 14px; font-family: inherit;
       }
+      .modal-field input:focus, .modal-field select:focus {
+        outline: none; border-color: #35c7c2; box-shadow: 0 0 0 3px rgba(53,199,194,0.18);
+      }
+      .modal-field select {
+        appearance: none; -webkit-appearance: none; cursor: pointer;
+        padding-right: 32px;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237d8695' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+        background-repeat: no-repeat; background-position: right 10px center; background-size: 14px;
+      }
       .modal-error { font-size: 12px; color: #ff9e9e; min-height: 14px; }
       .modal-actions { display: flex; justify-content: flex-end; gap: 10px; }
       .modal-button-secondary {
@@ -106,6 +115,7 @@
         font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
         text-transform: uppercase; color: #7d8695;
       }
+      .section-label-accent { color: #35c7c2; }
       .slide-preview {
         position: relative; border-radius: 14px; overflow: hidden;
         border: 1px solid #262c36; aspect-ratio: 16/9; background: #161a21;
@@ -166,7 +176,7 @@
     <div id="error-banner"></div>
     <div class="body">
       <div class="current-col slide-col" id="current-col">
-        <div class="section-label">Текущий слайд</div>
+        <div class="section-label section-label-accent">Текущий слайд</div>
         <div id="current-slide" class="slide-preview"></div>
       </div>
       <div class="next-col slide-col" id="next-col">
