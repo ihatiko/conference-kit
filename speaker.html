@@ -139,12 +139,21 @@
         text-transform: uppercase; color: #7d8695;
       }
       .section-label-accent { color: #35c7c2; }
+      .slide-preview-frame {
+        flex: 1; min-height: 0; min-width: 0;
+        display: flex; align-items: center; justify-content: center;
+        border-radius: 14px; overflow: hidden;
+        border: 1px solid #262c36; background: #161a21;
+        container-type: size;
+      }
+      #current-slide-frame { border-color: #35c7c2; }
       .slide-preview {
-        position: relative; border-radius: 14px; overflow: hidden;
-        border: 1px solid #262c36; aspect-ratio: 16/9; background: #161a21;
+        position: relative;
+        aspect-ratio: 16 / 9;
+        width: min(100cqw, 100cqh * 16 / 9);
+        height: min(100cqh, 100cqw * 9 / 16);
       }
       .slide-preview img, .slide-preview > *:not(.next-slide-number) { width: 100%; height: 100%; }
-      #current-slide.slide-preview { border-color: #35c7c2; }
 
       .notes-col { grid-area: notes; min-width: 0; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
       #notes {
@@ -201,11 +210,15 @@
     <div class="body">
       <div class="current-col slide-col" id="current-col">
         <div class="section-label section-label-accent">Текущий слайд</div>
-        <div id="current-slide" class="slide-preview"></div>
+        <div class="slide-preview-frame" id="current-slide-frame">
+          <div id="current-slide" class="slide-preview"></div>
+        </div>
       </div>
-      <div class="next-col slide-col" id="next-col">
+      <div class="next-col slide-col">
         <div class="section-label">Следующий слайд</div>
-        <div id="next-slide" class="slide-preview"></div>
+        <div class="slide-preview-frame">
+          <div id="next-slide" class="slide-preview"></div>
+        </div>
       </div>
       <div class="notes-col hidden" id="notes-col">
         <div class="section-label">Тезисы</div>
