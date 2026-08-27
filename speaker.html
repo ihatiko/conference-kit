@@ -43,6 +43,11 @@
         cursor: pointer; font-family: inherit;
       }
       .timer-action-button:hover { border-color: #465067; color: #eef1f5; }
+      .timer-start-button {
+        display: flex; align-items: center; gap: 6px;
+        background: #2fbf6e; border-color: #2fbf6e; color: #06210f; font-weight: 700;
+      }
+      .timer-start-button:hover { background: #38d47e; border-color: #38d47e; color: #06210f; }
 
       .modal-overlay {
         display: none; position: fixed; inset: 0; background: rgba(6,8,12,0.6);
@@ -132,7 +137,10 @@
       <div class="timer-group">
         <span class="timer-dot"></span>
         <span id="timer">00:00</span>
-        <button id="timer-start-button" type="button" class="timer-action-button hidden">Старт</button>
+        <button id="timer-start-button" type="button" class="timer-action-button timer-start-button hidden">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+          Старт
+        </button>
         <button id="timer-qa-button" type="button" class="timer-action-button hidden">Начать QA</button>
       </div>
       <button id="open-button" type="button">
