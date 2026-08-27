@@ -6,7 +6,7 @@ const VALID_PRESETS: GridPreset[] = ["grid", "single-column", "compact"];
 
 export function loadGridPreset(): GridPreset {
   const raw = localStorage.getItem(STORAGE_KEY);
-  return VALID_PRESETS.includes(raw as GridPreset) ? (raw as GridPreset) : DEFAULT_PRESET;
+  return (VALID_PRESETS as readonly string[]).includes(raw ?? "") ? (raw as GridPreset) : DEFAULT_PRESET;
 }
 
 export function saveGridPreset(preset: GridPreset): void {

@@ -41,7 +41,7 @@ function updateLayoutPreview(): void {
   layoutPreviewCurrent.classList.toggle("hidden", preset === "compact");
 }
 
-function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gridPreset: GridPreset; path: string } | null> {
+function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; path: string } | null> {
   const { talkMin, qaMin } = loadDefaultDurationsMin();
   talkInput.value = String(talkMin);
   qaInput.value = String(qaMin);
@@ -94,7 +94,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gri
       saveDurationsMin(talkMin, qaMin);
       saveGridPreset(gridPreset);
       cleanup();
-      resolve({ talkMin, qaMin, gridPreset, path: chosenPath });
+      resolve({ talkMin, qaMin, path: chosenPath });
     }
     continueButton.addEventListener("click", onContinue);
     cancelButton.addEventListener("click", onCancel);
@@ -105,7 +105,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; gri
 
 export async function openPresentationFlow(
   onError: (message: string) => void
-): Promise<{ filename: string; gridPreset: GridPreset } | null> {
+): Promise<{ filename: string } | null> {
   const result = await showTimerSettingsModal();
   if (!result) return null;
 
@@ -116,7 +116,7 @@ export async function openPresentationFlow(
       qaDurationSecs: result.qaMin * 60,
     });
     const filename = result.path.split(/[\\/]/).pop() ?? result.path;
-    return { filename, gridPreset: result.gridPreset };
+    return { filename };
   } catch (e) {
     onError(pipelineErrorToUserMessage(String(e)));
     return null;

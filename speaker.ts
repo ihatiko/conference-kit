@@ -5,7 +5,7 @@ import { keyToAction } from "./src/shared/keymap";
 import { openPresentationFlow } from "./src/open-presentation";
 import { computeRemainingSeconds, formatRemaining } from "./src/timer";
 import { computeGridLayout } from "./src/grid-layout";
-import type { GridPreset } from "./src/grid-layout";
+import { loadGridPreset } from "./src/grid-settings";
 import type { SlideChangedPayload, SlideLike, TimerSnapshot } from "./src/shared/types";
 
 // E2E testing bridge (@wdio/tauri-service). No-ops without the wdio-e2e
@@ -35,14 +35,14 @@ let lastSnapshot: TimerSnapshot | null = null;
 let lastReceivedAtMs = 0;
 let qaAutoStartRequested = false;
 
-let gridPreset: GridPreset = "grid";
-
 function applyGridLayout(hasNotes: boolean) {
-  const layout = computeGridLayout(gridPreset, hasNotes);
+  const preset = loadGridPreset();
+  const layout = computeGridLayout(preset, hasNotes);
   bodyEl.style.gridTemplateColumns = layout.gridTemplateColumns;
   bodyEl.style.gridTemplateRows = layout.gridTemplateRows;
   bodyEl.style.gridTemplateAreas = layout.gridTemplateAreas;
-  currentColEl.classList.toggle("hidden", gridPreset === "compact");
+  currentColEl.classList.toggle("hidden", preset === "compact");
+  notesColEl.classList.toggle("hidden", !hasNotes);
 }
 
 applyGridLayout(false);
@@ -99,12 +99,13 @@ setInterval(renderTimer, 1000);
 listen<SlideChangedPayload>("slide-changed", (event) => {
   const { current, next, current_index, slide_count, timer } = event.payload;
   currentIndex = current_index;
-  renderSlideInto(currentSlideEl, current);
-  addSlideNumberBadge(currentSlideEl, current_index + 1, "next-slide-number");
+  if (loadGridPreset() !== "compact") {
+    renderSlideInto(currentSlideEl, current);
+    addSlideNumberBadge(currentSlideEl, current_index + 1, "next-slide-number");
+  }
   renderSlideInto(nextSlideEl, next);
   if (next) addSlideNumberBadge(nextSlideEl, current_index + 2, "next-slide-number");
   notesEl.textContent = current.notes ?? "";
-  notesColEl.classList.toggle("hidden", !current.notes);
   applyGridLayout(!!current.notes);
   slideCounterEl.textContent = `Слайд ${current_index + 1} из ${slide_count}`;
   renderThumbnails(current_index);
@@ -138,7 +139,6 @@ openButton.addEventListener("click", () => {
     if (result) {
       errorBanner.style.display = "none";
       filenameEl.textContent = result.filename;
-      gridPreset = result.gridPreset;
       void loadThumbnails();
     }
   });
