@@ -6,6 +6,7 @@ import { computeGridLayout } from "./grid-layout";
 import type { GridPreset } from "./grid-layout";
 
 const settingsOverlay = document.getElementById("timer-settings-overlay")!;
+const loadingOverlay = document.getElementById("loading-overlay")!;
 const fileButton = document.getElementById("timer-settings-file-button")!;
 const fileLabel = document.getElementById("timer-settings-file-label")!;
 const talkInput = document.getElementById("timer-settings-talk") as HTMLInputElement;
@@ -109,6 +110,7 @@ export async function openPresentationFlow(
   const result = await showTimerSettingsModal();
   if (!result) return null;
 
+  loadingOverlay.classList.add("modal-open");
   try {
     await invoke("open_presentation", {
       path: result.path,
@@ -120,5 +122,7 @@ export async function openPresentationFlow(
   } catch (e) {
     onError(pipelineErrorToUserMessage(String(e)));
     return null;
+  } finally {
+    loadingOverlay.classList.remove("modal-open");
   }
 }

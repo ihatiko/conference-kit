@@ -54,6 +54,18 @@
         align-items: center; justify-content: center; z-index: 50;
       }
       .modal-overlay.modal-open { display: flex; }
+
+      .loading-box {
+        display: flex; flex-direction: column; align-items: center; gap: 14px;
+        color: #c7ccd4; font-size: 13px;
+      }
+      .spinner {
+        width: 32px; height: 32px;
+        border: 3px solid #333a46; border-top-color: #35c7c2;
+        border-radius: 50%;
+        animation: spinner-rotate 0.8s linear infinite;
+      }
+      @keyframes spinner-rotate { to { transform: rotate(360deg); } }
       .modal {
         background: #161a21; border: 1px solid #262c36; border-radius: 14px;
         padding: 24px; width: 360px; display: flex; flex-direction: column; gap: 14px;
@@ -226,6 +238,12 @@
       </div>
     </div>
     <div id="thumbnails"></div>
+    <div id="loading-overlay" class="modal-overlay">
+      <div class="loading-box">
+        <div class="spinner"></div>
+        <div>Открываем презентацию…</div>
+      </div>
+    </div>
     <div id="timer-settings-overlay" class="modal-overlay">
       <div class="modal">
         <div class="modal-title">Настройки таймера</div>
