@@ -1,4 +1,4 @@
-use crate::deck::{Deck, Slide};
+use crate::deck::{Deck, Slide, SlideContent};
 use serde::Serialize;
 use std::time::Instant;
 
@@ -22,6 +22,7 @@ pub struct TimerSnapshot {
 pub struct PresentationState {
     deck: Deck,
     current: usize,
+    current_frame: usize,
     talk_duration_secs: u64,
     qa_duration_secs: u64,
     timer_started_at: Option<Instant>,
@@ -34,6 +35,7 @@ impl PresentationState {
         Self {
             deck,
             current: 0,
+            current_frame: 0,
             talk_duration_secs,
             qa_duration_secs,
             timer_started_at: None,
@@ -46,13 +48,23 @@ impl PresentationState {
         self.current
     }
 
+    pub fn current_frame(&self) -> usize {
+        self.current_frame
+    }
+
     pub fn slide_count(&self) -> usize {
         self.deck.slides.len()
     }
 
     pub fn next(&mut self) -> bool {
+        let frames_here = frame_count(&self.deck.slides[self.current]);
+        if self.current_frame + 1 < frames_here {
+            self.current_frame += 1;
+            return true;
+        }
         if self.current + 1 < self.deck.slides.len() {
             self.current += 1;
+            self.current_frame = 0;
             true
         } else {
             false
@@ -60,8 +72,13 @@ impl PresentationState {
     }
 
     pub fn prev(&mut self) -> bool {
+        if self.current_frame > 0 {
+            self.current_frame -= 1;
+            return true;
+        }
         if self.current > 0 {
             self.current -= 1;
+            self.current_frame = frame_count(&self.deck.slides[self.current]).saturating_sub(1);
             true
         } else {
             false
@@ -71,6 +88,7 @@ impl PresentationState {
     pub fn go_to(&mut self, index: usize) -> bool {
         if index < self.deck.slides.len() {
             self.current = index;
+            self.current_frame = 0;
             true
         } else {
             false
@@ -145,10 +163,72 @@ impl PresentationState {
     }
 }
 
+fn frame_count(slide: &Slide) -> usize {
+    match &slide.content {
+        SlideContent::ImageFrames { base64_pngs } => base64_pngs.len().max(1),
+        _ => 1,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::deck::SlideContent;
+
+    fn deck_with_a_two_frame_slide() -> Deck {
+        Deck {
+            slides: vec![
+                Slide {
+                    content: SlideContent::ImageFrames { base64_pngs: vec!["f0".into(), "f1".into()] },
+                    notes: None,
+                    is_probably_notes_export: false,
+                    overlays: Vec::new(),
+                },
+                Slide {
+                    content: SlideContent::Image { base64_png: "single".into() },
+                    notes: None,
+                    is_probably_notes_export: false,
+                    overlays: Vec::new(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn next_advances_through_build_frames_before_advancing_the_slide_index() {
+        let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
+        assert_eq!((state.current_index(), state.current_frame()), (0, 0));
+
+        assert!(state.next());
+        assert_eq!((state.current_index(), state.current_frame()), (0, 1), "second build frame of slide 0, slide index unchanged");
+
+        assert!(state.next());
+        assert_eq!((state.current_index(), state.current_frame()), (1, 0), "no more frames on slide 0 -> advance to slide 1, frame reset to 0");
+
+        assert!(!state.next(), "last slide, last frame -> no further movement");
+    }
+
+    #[test]
+    fn prev_retreats_through_build_frames_before_retreating_the_slide_index() {
+        let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
+        state.next();
+        state.next();
+        assert_eq!((state.current_index(), state.current_frame()), (1, 0));
+
+        assert!(state.prev());
+        assert_eq!((state.current_index(), state.current_frame()), (0, 1), "back onto slide 0's last frame, not frame 0");
+    }
+
+    #[test]
+    fn go_to_resets_the_frame_to_zero() {
+        let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
+        state.next();
+        assert_eq!(state.current_frame(), 1);
+
+        state.go_to(1);
+
+        assert_eq!(state.current_frame(), 0, "jumping to a slide by index always starts at its first frame");
+    }
 
     fn deck_of(n: usize) -> Deck {
         Deck {

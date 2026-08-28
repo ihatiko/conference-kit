@@ -102,6 +102,7 @@ pub struct SlideChangedPayload {
     pub current: Slide,
     pub next: Option<Slide>,
     pub current_index: usize,
+    pub current_frame: usize,
     pub slide_count: usize,
     pub timer: TimerSnapshot,
     // Whether *any* slide in the deck has notes — not just the current one.
@@ -119,6 +120,7 @@ fn payload(state: &PresentationState) -> SlideChangedPayload {
         current: state.current_slide().clone(),
         next: state.next_slide().cloned(),
         current_index: state.current_index(),
+        current_frame: state.current_frame(),
         slide_count: state.slide_count(),
         timer: state.timer_snapshot(),
         deck_has_notes: state.deck_slides().iter().any(|s| s.notes.is_some()),
