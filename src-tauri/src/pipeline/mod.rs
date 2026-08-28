@@ -34,6 +34,9 @@ pub enum PipelineError {
     PdfRenderingFailed(String),
     #[error("keynote schema not recognized: {0}")]
     KeynoteSchemaUnrecognized(String),
+    #[allow(dead_code)] // not wired into the conversion pipeline yet (Task 13)
+    #[error("keynote slide rendering failed: {0}")]
+    KeynoteRenderFailed(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
