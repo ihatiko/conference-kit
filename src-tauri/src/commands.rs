@@ -18,12 +18,63 @@ const THUMBNAIL_WIDTH: u32 = 320;
 fn thumbnail_slide(slide: &Slide) -> Slide {
     let mut thumb = slide.clone();
     thumb.overlays = Vec::new();
-    if let SlideContent::Image { base64_png } = &slide.content {
-        if let Some(small) = downscale_png_base64(base64_png, THUMBNAIL_WIDTH) {
-            thumb.content = SlideContent::Image { base64_png: small };
+    match &slide.content {
+        SlideContent::Image { base64_png } => {
+            if let Some(small) = downscale_png_base64(base64_png, THUMBNAIL_WIDTH) {
+                thumb.content = SlideContent::Image { base64_png: small };
+            }
+        }
+        SlideContent::Html { markup } => {
+            thumb.content = SlideContent::Html { markup: strip_embedded_images(markup) };
         }
     }
     thumb
+}
+
+// A pptx2html-core slide's markup embeds every picture as a full-resolution
+// base64 data URI directly inline (a single real slide's markup measured
+// 6+ MB, almost entirely image data) — the same "must never ship
+// full-resolution content to the thumbnail rail" problem thumbnail_slide
+// already handles for PDF's Image variant, just missed for Html. Confirmed
+// on real hardware: rendering ~30-60 of these into the thumbnail strip at
+// once was enough to crash WKWebView's WebContent process (visible as a
+// blank white app window) on a pptx deck, while an equivalent PDF deck
+// (small per-thumbnail payload via downscale_png_base64 above) never did.
+// Blanks out each embedded image's payload with a 1x1 transparent PNG —
+// thumbnails are 118x66px in the UI, so the photo itself is imperceptible
+// there anyway; layout, colors, and text all survive untouched.
+const BLANK_PIXEL_PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+fn strip_embedded_images(html: &str) -> String {
+    let mut result = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(rel_start) = rest.find("data:image/") {
+        result.push_str(&rest[..rel_start]);
+        let tail = &rest[rel_start..];
+        let Some(b64_offset) = tail.find("base64,") else {
+            // Not actually a base64 data URI (unexpected shape) — leave
+            // this occurrence untouched and keep scanning past it.
+            result.push_str("data:image/");
+            rest = &tail["data:image/".len()..];
+            continue;
+        };
+        let payload_start = b64_offset + "base64,".len();
+        let payload = &tail[payload_start..];
+        // Base64's alphabet (A-Za-z0-9+/=) never overlaps with the
+        // delimiters that can follow it here — a closing quote for
+        // `src="..."` or a closing paren for CSS `url(...)` — so the first
+        // non-base64 character is always exactly where the payload ends,
+        // regardless of which of those two contexts this occurrence is in.
+        let payload_len = payload
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '='))
+            .unwrap_or(payload.len());
+        result.push_str("data:image/png;base64,");
+        result.push_str(BLANK_PIXEL_PNG_BASE64);
+        rest = &payload[payload_len..];
+    }
+    result.push_str(rest);
+    result
 }
 
 fn downscale_png_base64(base64_png: &str, target_width: u32) -> Option<String> {
@@ -193,6 +244,34 @@ mod tests {
 
         let decoded = image::load_from_memory(&STANDARD.decode(small).unwrap()).unwrap();
         assert_eq!(decoded.width(), THUMBNAIL_WIDTH);
+    }
+
+    #[test]
+    fn thumbnail_slide_strips_embedded_base64_images_from_html_markup() {
+        let big_payload = "A".repeat(2_000_000);
+        let markup = format!(
+            r#"<div class="pptx-container"><div class="slide" style="background-image: url(data:image/jpeg;base64,{big_payload})"><img class="shape-image" src="data:image/png;base64,{big_payload}"></div></div>"#
+        );
+        let slide = Slide {
+            content: SlideContent::Html { markup: markup.clone() },
+            notes: None,
+            is_probably_notes_export: false,
+            overlays: Vec::new(),
+        };
+
+        let thumb = thumbnail_slide(&slide);
+
+        let SlideContent::Html { markup: small } = &thumb.content else {
+            panic!("thumbnail must still be an Html slide");
+        };
+        assert!(
+            small.len() < markup.len() / 100,
+            "thumbnail markup ({} chars) should be far smaller than the original ({} chars)",
+            small.len(),
+            markup.len()
+        );
+        assert!(small.contains("pptx-container") && small.contains("shape-image"), "non-image structure/classes must survive");
+        assert!(!small.contains(&big_payload), "the original image payload must not survive");
     }
 
     #[test]
