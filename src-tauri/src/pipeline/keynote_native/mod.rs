@@ -1,7 +1,12 @@
 // #[allow(dead_code)]: open()/Archive/RawMessage aren't called outside tests
-// yet — Task 3 wires them into the conversion pipeline.
+// yet — a later task wires them into the conversion pipeline.
 #[allow(dead_code)]
 pub mod archive;
+
+// #[allow(dead_code)]: slides()/resolve_note_text() aren't called outside
+// tests yet — a later task wires them into the conversion pipeline.
+#[allow(dead_code)]
+pub mod slide_tree;
 
 #[allow(dead_code)]
 pub mod schema {
