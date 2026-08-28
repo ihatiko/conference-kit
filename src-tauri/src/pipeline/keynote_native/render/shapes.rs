@@ -1,0 +1,99 @@
+use crate::pipeline::keynote_native::schema;
+
+#[allow(dead_code)]
+pub struct SvgFragment(pub String);
+
+#[allow(dead_code)]
+pub fn render_shape(
+    geometry: &schema::tsd::GeometryArchive,
+    fill: Option<&schema::tsd::FillArchive>,
+    stroke: Option<&schema::tsd::StrokeArchive>,
+) -> SvgFragment {
+    let x = geometry.position.as_ref().map(|p| p.x).unwrap_or(0.0);
+    let y = geometry.position.as_ref().map(|p| p.y).unwrap_or(0.0);
+    let w = geometry.size.as_ref().map(|s| s.width).unwrap_or(0.0);
+    let h = geometry.size.as_ref().map(|s| s.height).unwrap_or(0.0);
+    let angle = geometry.angle.unwrap_or(0.0);
+
+    let mut attrs = format!(r#"x="{x}" y="{y}" width="{w}" height="{h}""#);
+
+    if let Some(fill) = fill {
+        if let Some(color) = &fill.color {
+            let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
+            let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
+            let b = (color.b.unwrap_or(0.0) * 255.0).round() as u8;
+            attrs.push_str(&format!(r#" fill="rgb({r},{g},{b})""#));
+        }
+    }
+
+    if let Some(stroke) = stroke {
+        if let Some(color) = &stroke.color {
+            let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
+            let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
+            let b = (color.b.unwrap_or(0.0) * 255.0).round() as u8;
+            attrs.push_str(&format!(r#" stroke="rgb({r},{g},{b})" stroke-width="{}""#, stroke.width.unwrap_or(1.0)));
+        }
+    }
+
+    if angle != 0.0 {
+        let cx = x + w / 2.0;
+        let cy = y + h / 2.0;
+        attrs.push_str(&format!(r#" transform="rotate({angle} {cx} {cy})""#));
+    }
+
+    SvgFragment(format!("<rect {attrs}/>"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn geometry(x: f32, y: f32, w: f32, h: f32, angle: f32) -> schema::tsd::GeometryArchive {
+        let mut g = schema::tsd::GeometryArchive::default();
+        g.position = Some(schema::tsp::Point { x, y });
+        g.size = Some(schema::tsp::Size { width: w, height: h });
+        g.angle = Some(angle);
+        g
+    }
+
+    #[test]
+    fn render_shape_emits_a_rect_at_the_geometry_position_and_size() {
+        let fragment = render_shape(&geometry(10.0, 20.0, 100.0, 50.0, 0.0), None, None);
+
+        assert!(fragment.0.contains(r#"x="10""#));
+        assert!(fragment.0.contains(r#"y="20""#));
+        assert!(fragment.0.contains(r#"width="100""#));
+        assert!(fragment.0.contains(r#"height="50""#));
+    }
+
+    #[test]
+    fn render_shape_applies_rotation_as_a_transform_around_the_shape_center() {
+        let fragment = render_shape(&geometry(0.0, 0.0, 100.0, 50.0, 45.0), None, None);
+
+        assert!(fragment.0.contains("rotate(45"));
+    }
+
+    #[test]
+    fn render_shape_applies_solid_fill_color() {
+        let mut fill = schema::tsd::FillArchive::default();
+        fill.color = Some(schema::tsp::Color {
+            model: schema::tsp::color::ColorModel::Rgb as i32,
+            r: Some(1.0),
+            g: Some(0.0),
+            b: Some(0.0),
+            a: Some(1.0),
+            ..Default::default()
+        });
+
+        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None);
+
+        assert!(fragment.0.contains("fill=\"rgb(255,0,0)\""));
+    }
+
+    #[test]
+    fn render_shape_omits_fill_attribute_when_no_fill_is_given() {
+        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), None, None);
+
+        assert!(!fragment.0.contains("fill="));
+    }
+}

@@ -8,6 +8,8 @@ pub mod archive;
 #[allow(dead_code)]
 pub mod slide_tree;
 
+pub mod render;
+
 #[allow(dead_code)]
 pub mod schema {
     // Module names match prost-build output from .proto package declarations
