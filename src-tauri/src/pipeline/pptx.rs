@@ -194,7 +194,9 @@ mod tests {
                         "the leaking global `*`/`body` reset rules must never reach app-rendered markup"
                     );
                 }
-                SlideContent::Image { .. } => panic!("pptx slides must render as Html, not Image"),
+                SlideContent::Image { .. } | SlideContent::ImageFrames { .. } => {
+                    panic!("pptx slides must render as Html, not as images")
+                }
             }
             assert!(!slide.is_probably_notes_export, "pptx slides are never flagged as notes-export");
         }

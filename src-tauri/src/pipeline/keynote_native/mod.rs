@@ -1,14 +1,12 @@
-// #[allow(dead_code)]: open()/Archive/RawMessage aren't called outside tests
-// yet — a later task wires them into the conversion pipeline.
-#[allow(dead_code)]
 pub mod archive;
-
-// #[allow(dead_code)]: slides()/resolve_note_text() aren't called outside
-// tests yet — a later task wires them into the conversion pipeline.
-#[allow(dead_code)]
 pub mod slide_tree;
 
 pub mod render;
+
+#[allow(clippy::module_inception)]
+mod keynote_native;
+
+pub use keynote_native::render_keynote_native;
 
 #[allow(dead_code)]
 pub mod schema {

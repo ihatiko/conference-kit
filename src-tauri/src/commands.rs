@@ -27,6 +27,16 @@ fn thumbnail_slide(slide: &Slide) -> Slide {
         SlideContent::Html { markup } => {
             thumb.content = SlideContent::Html { markup: strip_embedded_images(markup) };
         }
+        // The rail shows one image per slide, not per build step: the last
+        // frame is the fully built slide, i.e. what the slide "looks like".
+        SlideContent::ImageFrames { base64_pngs } => {
+            if let Some(small) = base64_pngs
+                .last()
+                .and_then(|last| downscale_png_base64(last, THUMBNAIL_WIDTH))
+            {
+                thumb.content = SlideContent::ImageFrames { base64_pngs: vec![small] };
+            }
+        }
     }
     thumb
 }

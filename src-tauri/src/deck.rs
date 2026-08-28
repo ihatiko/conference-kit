@@ -5,6 +5,10 @@ use serde::Serialize;
 pub enum SlideContent {
     Image { base64_png: String },
     Html { markup: String },
+    /// One PNG per build step of a natively-rendered Keynote slide: frame 0 is
+    /// the slide before any build-in runs, the last frame is the fully built
+    /// slide. Always non-empty — a slide with no builds is a single frame.
+    ImageFrames { base64_pngs: Vec<String> },
 }
 
 /// A real piece of content (video or a redrawn chart) composited on top of

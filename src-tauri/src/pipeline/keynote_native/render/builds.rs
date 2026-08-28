@@ -126,7 +126,6 @@ mod tests {
         let node = SlideNode {
             drawable_refs: vec![1, 2, 3],
             note_ref: None,
-            build_refs: vec![],
             build_chunks: vec![],
         };
 
@@ -148,7 +147,6 @@ mod tests {
         let node = SlideNode {
             drawable_refs: vec![1, 2, 3], // 1 = static background, always visible
             note_ref: None,
-            build_refs: vec![10, 11],
             build_chunks: vec![
                 BuildChunk { build_ref: 11, index: 1 }, // out of order on purpose
                 BuildChunk { build_ref: 10, index: 0 },
@@ -172,7 +170,6 @@ mod tests {
         let node = SlideNode {
             drawable_refs: vec![1, 2, 3],
             note_ref: None,
-            build_refs: vec![10, 11],
             build_chunks: vec![
                 BuildChunk { build_ref: 10, index: 0 },
                 BuildChunk { build_ref: 11, index: 0 },
@@ -194,7 +191,6 @@ mod tests {
         let node = SlideNode {
             drawable_refs: vec![1],
             note_ref: None,
-            build_refs: vec![10],
             build_chunks: vec![BuildChunk { build_ref: 10, index: 0 }],
         };
 

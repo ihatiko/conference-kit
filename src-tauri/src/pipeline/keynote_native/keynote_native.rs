@@ -1,0 +1,754 @@
+use super::archive::{self, Archive, RawMessage};
+use super::render::images::render_image;
+use super::render::shapes::{render_shape, SvgFragment};
+use super::render::svg_doc::{assemble_svg, ConversionWarning};
+use super::render::text::{render_text, render_text_runs, split_into_runs, StyledRun};
+use super::render::{builds, charts, rasterize};
+use super::{schema, slide_tree};
+use crate::deck::{Slide, SlideContent};
+use crate::pipeline::chart_render;
+use crate::pipeline::PipelineError;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use prost::Message;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+/// `message_type` ids as published by `dunhamsteve/iwork` in
+/// `index/common.go` (the shared TSD/TSWP/TSCH/TST registry that
+/// `index/keynote.go` falls through to) — all of these are *confirmed*
+/// against that source, not guessed:
+///
+/// | id    | archive                       |
+/// |-------|-------------------------------|
+/// | 2011  | `TSWP.ShapeInfoArchive`       |
+/// | 3004  | `TSD.ShapeArchive`            |
+/// | 3005  | `TSD.ImageArchive`            |
+/// | 3008  | `TSD.GroupArchive`            |
+/// | 5021  | `TSCH.ChartDrawableArchive`   |
+/// | 6000  | `TST.TableInfoArchive`        |
+/// | 11006 | `TSP.PackageMetadata`         |
+///
+/// `KN.ShowArchive` (id 2) comes from `index/keynote.go`, same source as
+/// `slide_tree`'s `KN.SlideArchive` (id 5).
+///
+/// Anything not listed here reaches the "skip element, warn" path rather
+/// than aborting the slide — see `render_drawable`.
+mod message_type {
+    /// A shape that carries text. Keynote wraps `TSD.ShapeArchive` in this
+    /// whenever the shape has a text storage attached, so plain `3004`
+    /// shapes are the *untexted* ones.
+    pub const SHAPE_INFO: u32 = 2011;
+    pub const SHAPE: u32 = 3004;
+    pub const IMAGE: u32 = 3005;
+    pub const GROUP: u32 = 3008;
+    pub const CHART_DRAWABLE: u32 = 5021;
+    pub const TABLE_INFO: u32 = 6000;
+    pub const PACKAGE_METADATA: u32 = 11006;
+    pub const SHOW: u32 = 2;
+}
+
+/// `TSCH.ChartArchive` has no `message_type` of its own: it is a proto2
+/// extension field on `TSCH.ChartDrawableArchive`
+/// (`extend .TSCH.ChartDrawableArchive { optional .TSCH.ChartArchive unity = 10000; }`,
+/// see `TSCHArchives.proto`). prost has no extension support, so the field's
+/// bytes are lifted out of the raw payload by hand — see `extension_bytes`.
+const CHART_ARCHIVE_EXTENSION_FIELD: u32 = 10000;
+
+/// Keynote's own default 16:9 slide canvas, used only when the deck carries
+/// no readable `KN.ShowArchive`.
+const DEFAULT_SLIDE_SIZE: (f32, f32) = (1024.0, 576.0);
+
+/// Text is drawn as a single line anchored at the shape's top-left, so the
+/// baseline has to sit one line-height down or the glyphs render above the
+/// shape and get clipped by the slide edge.
+/// ponytail: fixed offset, no line breaking or vertical centering — upgrade
+/// to real text layout when a fixture shows it mattering (Task 16/17).
+const TEXT_BASELINE_OFFSET: f32 = 20.0;
+
+/// Renders every slide of a `.key` package to one PNG per build step, with
+/// no dependency on Keynote.app being installed.
+///
+/// Errors split into two kinds, and callers must keep them apart:
+/// `KeynoteSchemaUnrecognized` means the file's envelope could not be
+/// parsed at all (not a zip, no `.iwa`, no slides) and the caller may fall
+/// back to another route; every other error is a genuine failure of a file
+/// we *did* recognize and must surface as-is.
+pub fn render_keynote_native(path: &Path) -> Result<Vec<Slide>, PipelineError> {
+    let archive = archive::open(path)?;
+    let nodes = slide_tree::slides(&archive)?;
+
+    // Zero slides out of a file we could otherwise unpack means the slide
+    // tree isn't where (or what) we think it is — that is exactly the
+    // "unrecognized schema" case the Keynote.app fallback exists for, not a
+    // legitimately empty deck.
+    if nodes.is_empty() {
+        return Err(PipelineError::KeynoteSchemaUnrecognized(
+            "no KN.SlideArchive messages found in .key package".into(),
+        ));
+    }
+
+    let renderer = Renderer::new(path, &archive);
+    let (width, height) = renderer.slide_size();
+
+    let mut slides = Vec::with_capacity(nodes.len());
+    for node in &nodes {
+        let frame_sets = builds::frames(&archive, node);
+        let mut base64_pngs = Vec::with_capacity(frame_sets.len());
+        for visible in &frame_sets {
+            let fragments = renderer.frame_fragments(node, visible);
+            let (svg, _warnings) = assemble_svg(&fragments, width, height);
+            let png = rasterize::rasterize(&svg, width.round() as u32, height.round() as u32)?;
+            base64_pngs.push(STANDARD.encode(png));
+        }
+
+        slides.push(Slide {
+            content: SlideContent::ImageFrames { base64_pngs },
+            notes: slide_tree::resolve_note_text(&archive, node.note_ref),
+            is_probably_notes_export: false,
+            overlays: Vec::new(),
+        });
+    }
+
+    Ok(slides)
+}
+
+struct Renderer<'a> {
+    key_path: &'a Path,
+    /// First message per identifier. One `TSP.ArchiveInfo` envelope can
+    /// declare several payloads that all inherit its identifier, so the map
+    /// deliberately keeps the first — the same message `.iter().find()`
+    /// would have returned in `slide_tree::resolve_note_text`, just without
+    /// the linear scan per lookup.
+    by_id: HashMap<u64, &'a RawMessage>,
+    /// `TSP.DataReference` identifier -> file name inside the package's
+    /// `Data/` directory, from `TSP.PackageMetadata.datas`.
+    data_files: HashMap<u64, String>,
+    slide_size: (f32, f32),
+}
+
+impl<'a> Renderer<'a> {
+    fn new(key_path: &'a Path, archive: &'a Archive) -> Self {
+        let mut by_id: HashMap<u64, &RawMessage> = HashMap::new();
+        for message in &archive.messages {
+            by_id.entry(message.identifier).or_insert(message);
+        }
+
+        let data_files = archive
+            .messages
+            .iter()
+            .filter(|m| m.message_type == message_type::PACKAGE_METADATA)
+            .filter_map(|m| schema::tsp::PackageMetadata::decode(m.payload.as_slice()).ok())
+            .flat_map(|metadata| metadata.datas)
+            .map(|data| {
+                let name = data.file_name.unwrap_or(data.preferred_file_name);
+                (data.identifier, name)
+            })
+            .collect();
+
+        let slide_size = archive
+            .messages
+            .iter()
+            .filter(|m| m.message_type == message_type::SHOW)
+            .find_map(|m| schema::kn::ShowArchive::decode(m.payload.as_slice()).ok())
+            .map(|show| (show.size.width, show.size.height))
+            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .unwrap_or(DEFAULT_SLIDE_SIZE);
+
+        Self { key_path, by_id, data_files, slide_size }
+    }
+
+    fn slide_size(&self) -> (f32, f32) {
+        self.slide_size
+    }
+
+    fn decode<T: Message + Default>(&self, id: u64) -> Option<T> {
+        T::decode(self.by_id.get(&id)?.payload.as_slice()).ok()
+    }
+
+    /// Fragments for one build frame, in the slide's own z-order:
+    /// `node.drawable_refs` is the authoritative back-to-front ordering, and
+    /// `visible` (a `HashSet`, so unordered) only says which of them this
+    /// frame shows.
+    fn frame_fragments(
+        &self,
+        node: &slide_tree::SlideNode,
+        visible: &HashSet<u64>,
+    ) -> Vec<Result<SvgFragment, ConversionWarning>> {
+        let mut fragments = Vec::new();
+        for drawable_ref in node.drawable_refs.iter().filter(|id| visible.contains(id)) {
+            self.render_drawable(*drawable_ref, 0, &mut fragments);
+        }
+        fragments
+    }
+
+    /// Groups nest, so a drawable can expand into several fragments.
+    /// `depth` guards against a corrupt file whose group references form a
+    /// cycle.
+    fn render_drawable(
+        &self,
+        id: u64,
+        depth: u32,
+        out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
+    ) {
+        const MAX_GROUP_DEPTH: u32 = 16;
+
+        let Some(message) = self.by_id.get(&id) else {
+            out.push(Err(ConversionWarning(format!("drawable {id} not found in archive"))));
+            return;
+        };
+
+        match message.message_type {
+            message_type::SHAPE => out.push(self.render_plain_shape(id)),
+            message_type::SHAPE_INFO => self.render_shape_with_text(id, out),
+            message_type::IMAGE => out.push(self.render_image_drawable(id)),
+            message_type::CHART_DRAWABLE => out.push(self.render_chart(id, message)),
+            message_type::GROUP => {
+                if depth >= MAX_GROUP_DEPTH {
+                    out.push(Err(ConversionWarning(format!(
+                        "group {id} nested deeper than {MAX_GROUP_DEPTH} levels"
+                    ))));
+                    return;
+                }
+                match self.decode::<schema::tsd::GroupArchive>(id) {
+                    Some(group) => {
+                        for child in &group.children {
+                            self.render_drawable(child.identifier, depth + 1, out);
+                        }
+                    }
+                    None => out.push(Err(ConversionWarning(format!(
+                        "drawable {id} is not a decodable TSD.GroupArchive"
+                    )))),
+                }
+            }
+            // No `TST` .proto is vendored, so a table's contents cannot be
+            // decoded at all yet. Recognized-but-unsupported is still a
+            // warning, not a hard failure: the rest of the slide renders.
+            message_type::TABLE_INFO => out.push(Err(ConversionWarning(format!(
+                "drawable {id} is a TST.TableInfoArchive; no TST schema is vendored, so tables are skipped"
+            )))),
+            other => out.push(Err(ConversionWarning(format!(
+                "drawable {id} has unhandled message_type {other}"
+            )))),
+        }
+    }
+
+    fn render_plain_shape(&self, id: u64) -> Result<SvgFragment, ConversionWarning> {
+        let shape: schema::tsd::ShapeArchive = self
+            .decode(id)
+            .ok_or_else(|| ConversionWarning(format!("drawable {id} is not a decodable TSD.ShapeArchive")))?;
+        Ok(self.shape_fragment(&shape))
+    }
+
+    /// A texted shape is a `TSD.ShapeArchive` plus a `TSWP.StorageArchive`,
+    /// which render as two sibling fragments (background then glyphs) rather
+    /// than one — the shape may be a plain fill behind the text.
+    fn render_shape_with_text(
+        &self,
+        id: u64,
+        out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
+    ) {
+        let Some(info) = self.decode::<schema::tswp::ShapeInfoArchive>(id) else {
+            out.push(Err(ConversionWarning(format!(
+                "drawable {id} is not a decodable TSWP.ShapeInfoArchive"
+            ))));
+            return;
+        };
+
+        out.push(Ok(self.shape_fragment(&info.super_)));
+
+        let Some(storage_ref) = info.contained_storage else { return };
+        let Some(storage) = self.decode::<schema::tswp::StorageArchive>(storage_ref.identifier)
+        else {
+            out.push(Err(ConversionWarning(format!(
+                "text storage {} of shape {id} is not a decodable TSWP.StorageArchive",
+                storage_ref.identifier
+            ))));
+            return;
+        };
+        if let Some(fragment) = self.text_fragment(&info.super_, &storage) {
+            out.push(Ok(fragment));
+        }
+    }
+
+    fn text_fragment(
+        &self,
+        shape: &schema::tsd::ShapeArchive,
+        storage: &schema::tswp::StorageArchive,
+    ) -> Option<SvgFragment> {
+        // `StorageArchive.text` is one continuous string split into storage
+        // chunks, not a list of separate paragraphs — paragraph breaks are
+        // already embedded as `\n` inside the chunks. So it concatenates
+        // with no separator; inserting one would shift every character
+        // index in `table_char_style` and mis-slice the styled runs.
+        let text: String = storage.text.concat();
+        if text.trim().is_empty() {
+            return None;
+        }
+
+        let (x, y, width, _) = geometry_box(shape.super_.geometry.as_ref());
+        let baseline = y + TEXT_BASELINE_OFFSET;
+
+        let runs: Vec<StyledRun> = match &storage.table_char_style {
+            Some(table) => split_into_runs(&text, table),
+            None => Vec::new(),
+        };
+
+        Some(match runs.len() {
+            0 => render_text(&text, None, x, baseline, width),
+            1 => render_text(
+                runs[0].text,
+                runs[0].style_ref.and_then(|r| self.character_style(r)).as_ref(),
+                x,
+                baseline,
+                width,
+            ),
+            _ => render_text_runs(&runs, |r| self.character_style(r), x, baseline),
+        })
+    }
+
+    /// `table_char_style` entries point at `TSWP.CharacterStyleArchive`
+    /// messages, whose actual attributes live one level down in
+    /// `char_properties` — the shape `render::text` wants.
+    fn character_style(&self, id: u64) -> Option<schema::tswp::CharacterStylePropertiesArchive> {
+        self.decode::<schema::tswp::CharacterStyleArchive>(id)?.char_properties
+    }
+
+    fn shape_fragment(&self, shape: &schema::tsd::ShapeArchive) -> SvgFragment {
+        let style = shape
+            .style
+            .as_ref()
+            .and_then(|r| self.decode::<schema::tsd::ShapeStyleArchive>(r.identifier))
+            .and_then(|s| s.shape_properties);
+        let default_geometry = schema::tsd::GeometryArchive::default();
+        render_shape(
+            shape.super_.geometry.as_ref().unwrap_or(&default_geometry),
+            style.as_ref().and_then(|s| s.fill.as_ref()),
+            style.as_ref().and_then(|s| s.stroke.as_ref()),
+        )
+    }
+
+    fn render_image_drawable(&self, id: u64) -> Result<SvgFragment, ConversionWarning> {
+        let image: schema::tsd::ImageArchive = self
+            .decode(id)
+            .ok_or_else(|| ConversionWarning(format!("drawable {id} is not a decodable TSD.ImageArchive")))?;
+        let data = image
+            .data
+            .ok_or_else(|| ConversionWarning(format!("image {id} has no data reference")))?;
+        let file_name = self
+            .data_files
+            .get(&data.identifier)
+            .ok_or_else(|| ConversionWarning(format!(
+                "image {id} references data {} which TSP.PackageMetadata does not list",
+                data.identifier
+            )))?;
+        // ponytail: reopens the .key zip once per image. Fine for a deck's
+        // worth of pictures; hoist the zip handle into `Renderer` if a real
+        // fixture shows the reopen cost mattering.
+        let (bytes, mime) = archive::resolve_data_reference(self.key_path, &format!("Data/{file_name}"))
+            .map_err(|e| ConversionWarning(format!("image {id} data could not be read: {e}")))?;
+
+        let (x, y, w, h) = geometry_box(image.super_.geometry.as_ref());
+        Ok(render_image(&bytes, &mime, x, y, w, h))
+    }
+
+    /// The spec's "double rasterization": the chart is drawn to a PNG by
+    /// `chart_render`, then embedded into the slide SVG as an ordinary
+    /// image, so it rasterizes a second time with the rest of the slide.
+    fn render_chart(
+        &self,
+        id: u64,
+        message: &RawMessage,
+    ) -> Result<SvgFragment, ConversionWarning> {
+        let drawable: schema::tsch::ChartDrawableArchive = self
+            .decode(id)
+            .ok_or_else(|| ConversionWarning(format!("drawable {id} is not a decodable TSCH.ChartDrawableArchive")))?;
+        let chart_bytes = extension_bytes(&message.payload, CHART_ARCHIVE_EXTENSION_FIELD)
+            .ok_or_else(|| ConversionWarning(format!("chart {id} carries no TSCH.ChartArchive extension")))?;
+        let chart = schema::tsch::ChartArchive::decode(chart_bytes)
+            .map_err(|e| ConversionWarning(format!("chart {id} extension is not a ChartArchive: {e}")))?;
+        let grid = chart
+            .grid
+            .as_ref()
+            .ok_or_else(|| ConversionWarning(format!("chart {id} has no data grid")))?;
+
+        let (x, y, w, h) = geometry_box(drawable.super_.as_ref().and_then(|s| s.geometry.as_ref()));
+        if w <= 0.0 || h <= 0.0 {
+            return Err(ConversionWarning(format!("chart {id} has a zero-sized frame")));
+        }
+
+        let spec = charts::extract_chart_spec(&chart, grid);
+        let png = chart_render::render_chart_png(&spec, w.round() as u32, h.round() as u32)
+            .map_err(|e| ConversionWarning(format!("chart {id} failed to render: {e}")))?;
+        Ok(render_image(&png, "image/png", x, y, w, h))
+    }
+}
+
+fn geometry_box(geometry: Option<&schema::tsd::GeometryArchive>) -> (f32, f32, f32, f32) {
+    let Some(geometry) = geometry else { return (0.0, 0.0, 0.0, 0.0) };
+    let (x, y) = geometry.position.as_ref().map(|p| (p.x, p.y)).unwrap_or((0.0, 0.0));
+    let (w, h) = geometry.size.as_ref().map(|s| (s.width, s.height)).unwrap_or((0.0, 0.0));
+    (x, y, w, h)
+}
+
+/// Returns the raw bytes of a top-level length-delimited field, by number.
+/// prost drops proto2 extension fields on decode, so the only way to reach
+/// `TSCH.ChartArchive` (extension 10000 on `ChartDrawableArchive`) is to walk
+/// the wire format directly.
+fn extension_bytes(payload: &[u8], field_number: u32) -> Option<&[u8]> {
+    use prost::bytes::Buf;
+    use prost::encoding::{decode_key, decode_varint, skip_field, DecodeContext, WireType};
+
+    let mut buf = payload;
+    while buf.has_remaining() {
+        let (tag, wire_type) = decode_key(&mut buf).ok()?;
+        if tag == field_number && wire_type == WireType::LengthDelimited {
+            let len = decode_varint(&mut buf).ok()? as usize;
+            return buf.get(..len);
+        }
+        skip_field(wire_type, tag, &mut buf, DecodeContext::default()).ok()?;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// One `TSP.ArchiveInfo` envelope plus the payload its single
+    /// `message_infos` entry declares — the same record shape
+    /// `archive::parse_messages` walks (mirrors that module's test helper).
+    fn envelope(identifier: u64, message_type: u32, payload: &[u8]) -> Vec<u8> {
+        let info = schema::tsp::ArchiveInfo {
+            identifier: Some(identifier),
+            message_infos: vec![schema::tsp::MessageInfo {
+                r#type: message_type,
+                version: vec![],
+                length: payload.len() as u32,
+                field_infos: vec![],
+                object_references: vec![],
+                data_references: vec![],
+            }],
+        };
+        let mut info_bytes = Vec::new();
+        info.encode(&mut info_bytes).unwrap();
+
+        let mut stream = Vec::new();
+        prost::encode_length_delimiter(info_bytes.len(), &mut stream).unwrap();
+        stream.extend_from_slice(&info_bytes);
+        stream.extend_from_slice(payload);
+        stream
+    }
+
+    fn snappy_frame(raw: &[u8]) -> Vec<u8> {
+        let compressed = snap::raw::Encoder::new().compress_vec(raw).unwrap();
+        let len = compressed.len() as u32;
+        let mut frame = vec![
+            0x00,
+            (len & 0xff) as u8,
+            ((len >> 8) & 0xff) as u8,
+            ((len >> 16) & 0xff) as u8,
+        ];
+        frame.extend_from_slice(&compressed);
+        frame
+    }
+
+    fn encoded<T: Message>(message: &T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        message.encode(&mut bytes).unwrap();
+        bytes
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "presenter-kit-keynote-native-{name}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_key(path: &Path, stream: &[u8]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("Index/Document.iwa", zip::write::FileOptions::<()>::default())
+            .unwrap();
+        zip.write_all(&snappy_frame(stream)).unwrap();
+        zip.finish().unwrap();
+    }
+
+    fn geometry(x: f32, y: f32, w: f32, h: f32) -> schema::tsd::GeometryArchive {
+        schema::tsd::GeometryArchive {
+            position: Some(schema::tsp::Point { x, y }),
+            size: Some(schema::tsp::Size { width: w, height: h }),
+            ..Default::default()
+        }
+    }
+
+    fn shape(x: f32, y: f32, w: f32, h: f32) -> schema::tsd::ShapeArchive {
+        schema::tsd::ShapeArchive {
+            super_: schema::tsd::DrawableArchive {
+                geometry: Some(geometry(x, y, w, h)),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn slide_with(drawable_ids: &[u64]) -> schema::kn::SlideArchive {
+        schema::kn::SlideArchive {
+            drawables: drawable_ids
+                .iter()
+                .map(|id| schema::tsp::Reference { identifier: *id, ..Default::default() })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn render_keynote_native_produces_one_frame_per_slide_when_there_are_no_builds() {
+        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10])));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0))));
+
+        let dir = temp_dir("nobuilds");
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, &stream);
+
+        let slides = render_keynote_native(&key_path).expect("a well-formed .key must render");
+
+        assert_eq!(slides.len(), 1);
+        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
+            panic!("native Keynote slides must render as ImageFrames");
+        };
+        assert_eq!(base64_pngs.len(), 1, "a slide with no builds is a single frame");
+        assert!(!base64_pngs[0].is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_keynote_native_renders_one_frame_per_build_step() {
+        let slide = schema::kn::SlideArchive {
+            drawables: vec![
+                schema::tsp::Reference { identifier: 10, ..Default::default() },
+                schema::tsp::Reference { identifier: 11, ..Default::default() },
+            ],
+            builds: vec![schema::tsp::Reference { identifier: 30, ..Default::default() }],
+            build_chunks: vec![schema::kn::BuildChunkArchive {
+                build: schema::tsp::Reference { identifier: 30, ..Default::default() },
+                index: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let build = schema::kn::BuildArchive {
+            drawable: schema::tsp::Reference { identifier: 11, ..Default::default() },
+            delivery: String::new(),
+            duration: 0.0,
+            attributes: schema::kn::BuildAttributesArchive::default(),
+        };
+
+        let mut stream = envelope(1, 5, &encoded(&slide));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 50.0, 50.0))));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(50.0, 0.0, 50.0, 50.0))));
+        stream.extend(envelope(30, 8, &encoded(&build)));
+
+        let dir = temp_dir("builds");
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, &stream);
+
+        let slides = render_keynote_native(&key_path).expect("a well-formed .key must render");
+
+        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
+            panic!("native Keynote slides must render as ImageFrames");
+        };
+        assert_eq!(base64_pngs.len(), 2, "one frame before the build step and one after");
+        assert_ne!(
+            base64_pngs[0], base64_pngs[1],
+            "the build step must actually reveal a shape, not repeat the same picture"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_keynote_native_skips_an_unhandled_drawable_but_still_renders_the_slide() {
+        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10, 11])));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0))));
+        stream.extend(envelope(11, 424242, b"unrecognized drawable"));
+
+        let dir = temp_dir("unhandled");
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, &stream);
+
+        let slides = render_keynote_native(&key_path)
+            .expect("an unsupported element must be skipped, not fail the whole conversion");
+
+        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
+            panic!("native Keynote slides must render as ImageFrames");
+        };
+        assert_eq!(base64_pngs.len(), 1);
+        assert!(!base64_pngs[0].is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_keynote_native_reads_the_slide_size_from_the_show_archive() {
+        let show = schema::kn::ShowArchive {
+            theme: schema::tsp::Reference::default(),
+            slide_tree: schema::kn::SlideTreeArchive::default(),
+            size: schema::tsp::Size { width: 640.0, height: 480.0 },
+            stylesheet: schema::tsp::Reference::default(),
+            ..Default::default()
+        };
+        let mut stream = envelope(2, message_type::SHOW, &encoded(&show));
+        stream.extend(envelope(1, 5, &encoded(&slide_with(&[10]))));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0))));
+
+        let dir = temp_dir("size");
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, &stream);
+
+        let slides = render_keynote_native(&key_path).expect("a well-formed .key must render");
+
+        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
+            panic!("native Keynote slides must render as ImageFrames");
+        };
+        let png = STANDARD.decode(&base64_pngs[0]).unwrap();
+        let decoder =
+            image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png)).unwrap();
+        use image::ImageDecoder;
+        assert_eq!(decoder.dimensions(), (640, 480));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_keynote_native_renders_shape_text_from_its_contained_storage() {
+        let info = schema::tswp::ShapeInfoArchive {
+            super_: shape(10.0, 20.0, 200.0, 60.0),
+            contained_storage: Some(schema::tsp::Reference {
+                identifier: 12,
+                ..Default::default()
+            }),
+        };
+        let storage = schema::tswp::StorageArchive {
+            text: vec!["Заголовок".into()],
+            ..Default::default()
+        };
+
+        let archive_messages = {
+            let mut stream = envelope(1, 5, &encoded(&slide_with(&[11])));
+            stream.extend(envelope(11, message_type::SHAPE_INFO, &encoded(&info)));
+            stream.extend(envelope(12, 2001, &encoded(&storage)));
+            stream
+        };
+
+        // Assert on the SVG the renderer builds, not on pixels: whether a
+        // glyph actually paints depends on the machine's installed fonts.
+        let archive = Archive {
+            messages: archive::parse_messages(&archive_messages).unwrap(),
+        };
+        let renderer = Renderer::new(Path::new("unused.key"), &archive);
+        let node = &slide_tree::slides(&archive).unwrap()[0];
+        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
+
+        let fragments = renderer.frame_fragments(node, &visible);
+        let (svg, warnings) = assemble_svg(&fragments, 100.0, 100.0);
+
+        assert!(warnings.is_empty(), "a texted shape must not warn: {warnings:?}");
+        assert!(svg.contains(">Заголовок<"), "text content missing from {svg}");
+        assert!(svg.contains("<rect "), "the shape itself must render too: {svg}");
+    }
+
+    #[test]
+    fn frame_fragments_keeps_the_slides_z_order_not_the_visible_sets_iteration_order() {
+        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10, 11, 12])));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(1.0, 0.0, 1.0, 1.0))));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(2.0, 0.0, 1.0, 1.0))));
+        stream.extend(envelope(12, message_type::SHAPE, &encoded(&shape(3.0, 0.0, 1.0, 1.0))));
+
+        let archive = Archive { messages: archive::parse_messages(&stream).unwrap() };
+        let renderer = Renderer::new(Path::new("unused.key"), &archive);
+        let node = &slide_tree::slides(&archive).unwrap()[0];
+        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
+
+        let (svg, _) = assemble_svg(&renderer.frame_fragments(node, &visible), 10.0, 10.0);
+
+        let first = svg.find(r#"x="1""#).unwrap();
+        let second = svg.find(r#"x="2""#).unwrap();
+        let third = svg.find(r#"x="3""#).unwrap();
+        assert!(first < second && second < third, "drawables must paint back-to-front: {svg}");
+    }
+
+    #[test]
+    fn render_keynote_native_returns_schema_unrecognized_for_a_non_key_zip() {
+        let dir = temp_dir("bad");
+        let bad_path = dir.join("not-a-key.key");
+        std::fs::write(&bad_path, b"definitely not a zip").unwrap();
+
+        let err = render_keynote_native(&bad_path).unwrap_err();
+
+        assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn render_keynote_native_returns_schema_unrecognized_when_no_slides_are_found() {
+        // A structurally valid .iwa carrying no KN.SlideArchive at all: the
+        // envelope parsed, but the slide tree isn't where we expect it, so
+        // the caller should be allowed to fall back rather than get an
+        // empty deck.
+        let stream = envelope(1, 999999, b"not a slide");
+
+        let dir = temp_dir("noslides");
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, &stream);
+
+        let err = render_keynote_native(&key_path).unwrap_err();
+
+        assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn extension_bytes_lifts_a_proto2_extension_field_prost_would_have_dropped() {
+        let chart = schema::tsch::ChartArchive {
+            chart_type: Some(schema::tsch::ChartType::PieChartType2D as i32),
+            ..Default::default()
+        };
+        let chart_bytes = encoded(&chart);
+
+        // Hand-encode `ChartDrawableArchive { super = <empty>, [10000] = chart }`.
+        let mut payload = Vec::new();
+        prost::encoding::encode_key(1, prost::encoding::WireType::LengthDelimited, &mut payload);
+        prost::encoding::encode_varint(0, &mut payload);
+        prost::encoding::encode_key(
+            CHART_ARCHIVE_EXTENSION_FIELD,
+            prost::encoding::WireType::LengthDelimited,
+            &mut payload,
+        );
+        prost::encoding::encode_varint(chart_bytes.len() as u64, &mut payload);
+        payload.extend_from_slice(&chart_bytes);
+
+        let lifted = extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD)
+            .expect("the extension field must be found");
+
+        assert_eq!(lifted, chart_bytes.as_slice());
+        assert!(
+            schema::tsch::ChartDrawableArchive::decode(payload.as_slice())
+                .is_ok(),
+            "the hand-encoded payload must still be a valid ChartDrawableArchive"
+        );
+    }
+
+    #[test]
+    fn extension_bytes_is_none_when_the_field_is_absent() {
+        let payload = encoded(&shape(0.0, 0.0, 1.0, 1.0));
+
+        assert!(extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD).is_none());
+    }
+}

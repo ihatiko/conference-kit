@@ -60,10 +60,23 @@ pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
     let slides = match detect_format(path)? {
         Format::Pdf => pdf::render_pdf(path)?,
         Format::Pptx => pptx::render_pptx(path)?,
-        Format::Key => {
-            let exported = keynote::export_key_to_pptx(path)?;
-            pptx::render_pptx(&exported)?
-        }
+        // Native rendering first; Keynote.app is the emergency fallback, not
+        // the normal route. Only KeynoteSchemaUnrecognized ("we could not
+        // even parse the envelope") falls back — every other error means we
+        // *did* recognize the file and something inside it genuinely failed,
+        // which must surface instead of silently degrading to the slow,
+        // Keynote.app-dependent path.
+        Format::Key => match keynote_native::render_keynote_native(path) {
+            Ok(slides) => slides,
+            Err(PipelineError::KeynoteSchemaUnrecognized(reason)) => {
+                eprintln!(
+                    "keynote_native: falling back to Keynote.app export (unrecognized schema: {reason})"
+                );
+                let exported = keynote::export_key_to_pptx(path)?;
+                pptx::render_pptx(&exported)?
+            }
+            Err(other) => return Err(other),
+        },
     };
     Ok(Deck { slides })
 }
@@ -102,5 +115,43 @@ mod tests {
     #[test]
     fn rejects_missing_extension() {
         assert!(detect_format(Path::new("talk")).is_err());
+    }
+
+    #[test]
+    fn convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized() {
+        // A realistic end-to-end test of this branch needs Keynote.app, so it
+        // is covered by an #[ignore]-d test in Task 17. What is checked here
+        // is deterministic in either environment: whatever the outcome, it
+        // must not be the original KeynoteSchemaUnrecognized — that error
+        // has to have been caught and replaced by convert(), which proves
+        // the fallback actually ran.
+        let dir = std::env::temp_dir()
+            .join(format!("presenter-kit-fallback-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("no-iwa.key");
+        let file = std::fs::File::create(&key_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())
+            .unwrap();
+        zip.finish().unwrap();
+
+        let result = convert(&key_path);
+
+        if keynote::is_keynote_installed() {
+            // Keynote.app is asked to open a file that is definitely not a
+            // presentation: that must fail as an export error, not a panic
+            // and not the schema error convert() was supposed to swallow.
+            assert!(
+                matches!(result, Err(PipelineError::KeynoteExportFailed(_))),
+                "with Keynote.app installed, a garbage .key must fail at export, not surface the original schema error: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(PipelineError::KeynoteNotInstalled)),
+                "without Keynote.app, convert() must reach the fallback and report KeynoteNotInstalled, not surface KeynoteSchemaUnrecognized directly: {result:?}"
+            );
+        }
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

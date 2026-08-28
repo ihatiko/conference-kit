@@ -158,7 +158,9 @@ mod tests {
             assert!(slide.notes.is_none(), "PDF slides never carry structured notes");
             match &slide.content {
                 SlideContent::Image { base64_png } => assert!(!base64_png.is_empty()),
-                SlideContent::Html { .. } => panic!("PDF slides must render as Image, not Html"),
+                SlideContent::Html { .. } | SlideContent::ImageFrames { .. } => {
+                    panic!("PDF slides must render as a single Image")
+                }
             }
         }
 

@@ -18,7 +18,9 @@ const SLIDE_ARCHIVE_MESSAGE_TYPE: u32 = 5;
 pub struct SlideNode {
     pub drawable_refs: Vec<u64>,
     pub note_ref: Option<u64>,
-    pub build_refs: Vec<u64>,
+    /// `SlideArchive.builds` is deliberately not carried here: every build
+    /// reference that matters also appears as a `BuildChunk.build_ref`, with
+    /// the ordering index the renderer actually needs attached to it.
     pub build_chunks: Vec<BuildChunk>,
 }
 
@@ -42,7 +44,6 @@ pub fn slides(archive: &Archive) -> Result<Vec<SlideNode>, PipelineError> {
         nodes.push(SlideNode {
             drawable_refs: parsed.drawables.iter().map(|r| r.identifier).collect(),
             note_ref: parsed.note.map(|r| r.identifier),
-            build_refs: parsed.builds.iter().map(|r| r.identifier).collect(),
             build_chunks: parsed
                 .build_chunks
                 .iter()
@@ -132,7 +133,7 @@ mod tests {
     }
 
     #[test]
-    fn slides_extracts_build_refs_and_build_chunks() {
+    fn slides_extracts_build_chunks_with_their_ordering_index() {
         let inner = schema::kn::SlideArchive {
             builds: vec![schema::tsp::Reference {
                 identifier: 30,
@@ -161,7 +162,6 @@ mod tests {
         let nodes = slides(&archive).expect("slides should parse a well-formed SlideArchive");
 
         assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].build_refs, vec![30]);
         assert_eq!(nodes[0].build_chunks.len(), 1);
         assert_eq!(nodes[0].build_chunks[0].build_ref, 30);
         assert_eq!(nodes[0].build_chunks[0].index, 0);
