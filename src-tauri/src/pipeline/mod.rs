@@ -117,16 +117,13 @@ mod tests {
         assert!(detect_format(Path::new("talk")).is_err());
     }
 
-    #[test]
-    fn convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized() {
-        // A realistic end-to-end test of this branch needs Keynote.app, so it
-        // is covered by an #[ignore]-d test in Task 17. What is checked here
-        // is deterministic in either environment: whatever the outcome, it
-        // must not be the original KeynoteSchemaUnrecognized — that error
-        // has to have been caught and replaced by convert(), which proves
-        // the fallback actually ran.
-        let dir = std::env::temp_dir()
-            .join(format!("presenter-kit-fallback-test-{}", std::process::id()));
+    /// A `.key` that unzips fine but holds no `.iwa`, i.e. the one thing
+    /// that must make `convert()` give up on the native path and fall back.
+    fn unparseable_key_fixture(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "presenter-kit-fallback-{name}-{}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let key_path = dir.join("no-iwa.key");
         let file = std::fs::File::create(&key_path).unwrap();
@@ -134,24 +131,54 @@ mod tests {
         zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())
             .unwrap();
         zip.finish().unwrap();
+        key_path
+    }
 
-        let result = convert(&key_path);
-
+    #[test]
+    fn convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized() {
+        // Whatever convert() returns here, it must not be the original
+        // KeynoteSchemaUnrecognized: that error has to have been caught and
+        // replaced, which is what proves the fallback arm actually ran
+        // rather than the error propagating straight out.
+        //
+        // Keynote.app installed turns this into a ~2 minute test — Keynote
+        // puts up a modal for a file it cannot open and osascript only gives
+        // up at its 120s Apple Event timeout — so that half lives in the
+        // #[ignore]-d twin below, runnable on demand and by Task 17.
         if keynote::is_keynote_installed() {
-            // Keynote.app is asked to open a file that is definitely not a
-            // presentation: that must fail as an export error, not a panic
-            // and not the schema error convert() was supposed to swallow.
-            assert!(
-                matches!(result, Err(PipelineError::KeynoteExportFailed(_))),
-                "with Keynote.app installed, a garbage .key must fail at export, not surface the original schema error: {result:?}"
-            );
-        } else {
-            assert!(
-                matches!(result, Err(PipelineError::KeynoteNotInstalled)),
-                "without Keynote.app, convert() must reach the fallback and report KeynoteNotInstalled, not surface KeynoteSchemaUnrecognized directly: {result:?}"
-            );
+            return;
         }
 
-        std::fs::remove_dir_all(&dir).ok();
+        let key_path = unparseable_key_fixture("nokeynote");
+        let result = convert(&key_path);
+
+        assert!(
+            matches!(result, Err(PipelineError::KeynoteNotInstalled)),
+            "without Keynote.app, convert() must reach the fallback and report KeynoteNotInstalled, not surface KeynoteSchemaUnrecognized directly: {result:?}"
+        );
+
+        std::fs::remove_dir_all(key_path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    #[ignore = "drives a real Keynote.app export: needs Keynote installed and takes ~2 minutes to hit osascript's Apple Event timeout"]
+    fn convert_reaches_a_real_keynote_app_export_when_native_schema_is_unrecognized() {
+        assert!(
+            keynote::is_keynote_installed(),
+            "this test is only meaningful with Keynote.app installed"
+        );
+
+        let key_path = unparseable_key_fixture("keynote");
+        let result = convert(&key_path);
+
+        // Keynote is asked to open a file that is definitely not a
+        // presentation: that must fail as an export error, not a panic and
+        // not the schema error convert() was supposed to swallow.
+        assert!(
+            matches!(result, Err(PipelineError::KeynoteExportFailed(_))),
+            "a garbage .key must fail at export, not surface the original schema error: {result:?}"
+        );
+
+        std::fs::remove_dir_all(key_path.parent().unwrap()).ok();
     }
 }

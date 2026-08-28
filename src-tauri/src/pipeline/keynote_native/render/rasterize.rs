@@ -19,8 +19,16 @@ fn system_fontdb() -> Arc<usvg::fontdb::Database> {
         .clone()
 }
 
+/// A degenerate SVG (`width="0"`) would otherwise scale by infinity or NaN
+/// and paint nothing recognizable; 1:1 at least renders whatever is there.
+fn safe_scale(target_px: f32, document_units: f32) -> f32 {
+    if document_units > 0.0 { target_px / document_units } else { 1.0 }
+}
+
 /// Rasterizes an assembled slide SVG document into PNG bytes at the given
-/// pixel dimensions, loading system fonts for text rendering.
+/// pixel dimensions, loading system fonts for text rendering. The document
+/// is scaled to fill those dimensions, so callers pick output resolution
+/// independently of the slide's own coordinate space.
 pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, PipelineError> {
     let opt = usvg::Options {
         fontdb: system_fontdb(),
@@ -29,9 +37,21 @@ pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, Pipeline
     let tree = usvg::Tree::from_str(svg, &opt)
         .map_err(|e| PipelineError::KeynoteRenderFailed(format!("invalid generated SVG: {e}")))?;
 
+    // resvg draws at the document's own user units, so rendering with an
+    // identity transform into a differently-sized pixmap crops or letterboxes
+    // instead of resizing. The slide SVG is authored in Keynote's layout
+    // points (~1024 wide) while slides are displayed at PDF-path resolution,
+    // so the requested size has to become an explicit scale.
+    let scale_x = safe_scale(width as f32, tree.size().width());
+    let scale_y = safe_scale(height as f32, tree.size().height());
+
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
         .ok_or_else(|| PipelineError::KeynoteRenderFailed("zero-sized raster target".into()))?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale_x, scale_y),
+        &mut pixmap.as_mut(),
+    );
 
     pixmap
         .encode_png()
@@ -51,6 +71,25 @@ mod tests {
 
         let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png_bytes)).unwrap();
         assert_eq!(decoder.dimensions(), (200, 100));
+    }
+
+    #[test]
+    fn rasterize_scales_the_document_up_to_the_requested_size_instead_of_cropping_it() {
+        // A shape filling the whole 200x100 document must still fill the
+        // whole raster when asked for 400x200 — with resvg's default identity
+        // transform it would only paint the top-left quarter.
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>"#;
+
+        let png_bytes = rasterize(svg, 400, 200).expect("well-formed SVG should rasterize");
+
+        let image = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (400, 200));
+        let bottom_right = image.get_pixel(399, 199);
+        assert_eq!(
+            bottom_right.0,
+            [255, 0, 0, 255],
+            "the far corner must be painted, i.e. the document was scaled, not cropped"
+        );
     }
 
     #[test]

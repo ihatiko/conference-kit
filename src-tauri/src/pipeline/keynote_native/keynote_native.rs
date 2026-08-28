@@ -58,6 +58,11 @@ const CHART_ARCHIVE_EXTENSION_FIELD: u32 = 10000;
 /// no readable `KN.ShowArchive`.
 const DEFAULT_SLIDE_SIZE: (f32, f32) = (1024.0, 576.0);
 
+/// Output resolution, matching `pdf.rs`'s `set_target_width(1920)`. A slide's
+/// own coordinate space is Keynote layout points (~1024 wide), which would
+/// look visibly soft next to a PDF-imported deck on a retina display.
+const TARGET_WIDTH_PX: u32 = 1920;
+
 /// Text is drawn as a single line anchored at the shape's top-left, so the
 /// baseline has to sit one line-height down or the glyphs render above the
 /// shape and get clipped by the slide edge.
@@ -74,6 +79,13 @@ const TEXT_BASELINE_OFFSET: f32 = 20.0;
 /// back to another route; every other error is a genuine failure of a file
 /// we *did* recognize and must surface as-is.
 pub fn render_keynote_native(path: &Path) -> Result<Vec<Slide>, PipelineError> {
+    render_at_width(path, TARGET_WIDTH_PX)
+}
+
+/// The width is a parameter only so tests can render postage stamps: a
+/// debug-build resvg pass over a full 1920x1080 frame is slow enough, and
+/// enough of a CPU hog, to matter when the whole suite runs in parallel.
+fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, PipelineError> {
     let archive = archive::open(path)?;
     let nodes = slide_tree::slides(&archive)?;
 
@@ -88,7 +100,9 @@ pub fn render_keynote_native(path: &Path) -> Result<Vec<Slide>, PipelineError> {
     }
 
     let renderer = Renderer::new(path, &archive);
-    let (width, height) = renderer.slide_size();
+    let (width, height) = renderer.slide_size;
+    let px_width = target_width_px;
+    let px_height = (target_width_px as f32 * height / width).round().max(1.0) as u32;
 
     let mut slides = Vec::with_capacity(nodes.len());
     for node in &nodes {
@@ -96,8 +110,10 @@ pub fn render_keynote_native(path: &Path) -> Result<Vec<Slide>, PipelineError> {
         let mut base64_pngs = Vec::with_capacity(frame_sets.len());
         for visible in &frame_sets {
             let fragments = renderer.frame_fragments(node, visible);
+            // The SVG stays in the slide's own layout points; rasterize()
+            // scales it to the output resolution.
             let (svg, _warnings) = assemble_svg(&fragments, width, height);
-            let png = rasterize::rasterize(&svg, width.round() as u32, height.round() as u32)?;
+            let png = rasterize::rasterize(&svg, px_width, px_height)?;
             base64_pngs.push(STANDARD.encode(png));
         }
 
@@ -155,10 +171,6 @@ impl<'a> Renderer<'a> {
             .unwrap_or(DEFAULT_SLIDE_SIZE);
 
         Self { key_path, by_id, data_files, slide_size }
-    }
-
-    fn slide_size(&self) -> (f32, f32) {
-        self.slide_size
     }
 
     fn decode<T: Message + Default>(&self, id: u64) -> Option<T> {
@@ -415,6 +427,11 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// Small enough that a debug-build resvg pass is instant. Nothing these
+    /// tests assert depends on the output being full size — the one case
+    /// that cares about output dimensions sets its own.
+    const TEST_WIDTH_PX: u32 = 64;
+
     /// One `TSP.ArchiveInfo` envelope plus the payload its single
     /// `message_infos` entry declares — the same record shape
     /// `archive::parse_messages` walks (mirrors that module's test helper).
@@ -514,7 +531,7 @@ mod tests {
         let key_path = dir.join("fixture.key");
         write_key(&key_path, &stream);
 
-        let slides = render_keynote_native(&key_path).expect("a well-formed .key must render");
+        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
 
         assert_eq!(slides.len(), 1);
         let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
@@ -557,7 +574,7 @@ mod tests {
         let key_path = dir.join("fixture.key");
         write_key(&key_path, &stream);
 
-        let slides = render_keynote_native(&key_path).expect("a well-formed .key must render");
+        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
 
         let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
             panic!("native Keynote slides must render as ImageFrames");
@@ -581,7 +598,7 @@ mod tests {
         let key_path = dir.join("fixture.key");
         write_key(&key_path, &stream);
 
-        let slides = render_keynote_native(&key_path)
+        let slides = render_at_width(&key_path, TEST_WIDTH_PX)
             .expect("an unsupported element must be skipped, not fail the whole conversion");
 
         let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
@@ -594,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn render_keynote_native_reads_the_slide_size_from_the_show_archive() {
+    fn render_keynote_native_takes_the_output_aspect_ratio_from_the_show_archive() {
         let show = schema::kn::ShowArchive {
             theme: schema::tsp::Reference::default(),
             slide_tree: schema::kn::SlideTreeArchive::default(),
@@ -610,7 +627,7 @@ mod tests {
         let key_path = dir.join("fixture.key");
         write_key(&key_path, &stream);
 
-        let slides = render_keynote_native(&key_path).expect("a well-formed .key must render");
+        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
 
         let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
             panic!("native Keynote slides must render as ImageFrames");
@@ -619,7 +636,9 @@ mod tests {
         let decoder =
             image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png)).unwrap();
         use image::ImageDecoder;
-        assert_eq!(decoder.dimensions(), (640, 480));
+        // 4:3 comes from the ShowArchive's 640x480; the output is sized by
+        // the requested target width, not by the slide's own point size.
+        assert_eq!(decoder.dimensions(), (TEST_WIDTH_PX, TEST_WIDTH_PX * 3 / 4));
 
         std::fs::remove_dir_all(&dir).ok();
     }
