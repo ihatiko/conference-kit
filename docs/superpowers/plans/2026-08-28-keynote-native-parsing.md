@@ -1943,13 +1943,12 @@ pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
 #[test]
 fn convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized() {
     // Реалистичный интеграционный тест этого шага требует Keynote.app —
-    // покрывается на уровне #[ignore]-теста в Task 17. Здесь — юнит-уровень:
-    // убедиться, что convert() для .key с валидным zip, но без .iwa-записей
-    // (гарантированно триггерит KeynoteSchemaUnrecognized), не паникует и
-    // возвращает либо PipelineError::KeynoteNotInstalled (если Keynote.app
-    // не установлен на машине, где гоняется cargo test), либо Ok — оба
-    // исхода доказывают, что fallback-ветка реально выполнилась, а не
-    // проброс оригинальной ошибки. Записать оба случая явно, без skip.
+    // покрывается на уровне #[ignore]-теста в Task 17. Здесь — юнит-уровень,
+    // с детерминированной проверкой, не зависящей от состояния машины:
+    // ветвим ожидание по keynote::is_keynote_installed() (уже существующая
+    // функция, keynote.rs), вместо "любой из двух исходов проходит" — так
+    // тест реально доказывает, что convert() дошёл до export_key_to_pptx
+    // (а не просто вернул KeynoteSchemaUnrecognized напрямую), в обеих средах.
     let dir = std::env::temp_dir().join(format!("presenter-kit-fallback-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let key_path = dir.join("no-iwa.key");
@@ -1960,10 +1959,21 @@ fn convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized()
 
     let result = convert(&key_path);
 
-    assert!(
-        matches!(result, Err(PipelineError::KeynoteNotInstalled)) || result.is_ok(),
-        "fallback must reach export_key_to_pptx, not surface KeynoteSchemaUnrecognized directly: {result:?}"
-    );
+    if keynote::is_keynote_installed() {
+        // Keynote.app пытается открыть заведомо невалидный .key — export
+        // должен провалиться понятной ошибкой экспорта, не паникой и не
+        // PipelineError::KeynoteSchemaUnrecognized (та ошибка уже должна
+        // быть перехвачена и заменена в convert()).
+        assert!(
+            matches!(result, Err(PipelineError::KeynoteExportFailed(_))),
+            "with Keynote.app installed, a garbage .key must fail at export, not surface the original schema error: {result:?}"
+        );
+    } else {
+        assert!(
+            matches!(result, Err(PipelineError::KeynoteNotInstalled)),
+            "without Keynote.app, convert() must reach the fallback and report KeynoteNotInstalled, not surface KeynoteSchemaUnrecognized directly: {result:?}"
+        );
+    }
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -2446,16 +2456,49 @@ fn native_render_matches_keynote_app_export_within_tolerance() {
         // состоянию слайда — PDF-экспорт не сохраняет промежуточные шаги
         // билда, поэтому попиксельно сравнимо только "все кадры вместе"
         // с "финальный PDF-слайд").
-        for (native, baseline) in native_slides.iter().zip(baseline_slides.iter()) {
-            // decode base64_png (из последнего кадра native, если ImageFrames)
-            // vs baseline's base64_png, decode via `image` crate, вызвать
-            // pixel_diff_ratio, assert < 0.05 (5% допуск).
+        for (i, (native, baseline)) in native_slides.iter().zip(baseline_slides.iter()).enumerate() {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            use presenter_kit_lib::deck::SlideContent;
+
+            let native_b64 = match &native.content {
+                // Финальный (последний) кадр — единственный, у которого есть
+                // прямой аналог в PDF-экспорте: PDF не хранит промежуточные
+                // шаги билда, только итоговое состояние слайда.
+                SlideContent::ImageFrames { base64_pngs } => {
+                    base64_pngs.last().expect("ImageFrames must never be empty")
+                }
+                other => panic!("{name} slide {i}: native Keynote render must be ImageFrames, got {other:?}"),
+            };
+            let SlideContent::Image { base64_png: baseline_b64 } = &baseline.content else {
+                panic!("{name} slide {i}: PDF baseline must be Image");
+            };
+
+            let native_bytes = STANDARD.decode(native_b64).expect("native PNG must be valid base64");
+            let baseline_bytes = STANDARD.decode(baseline_b64).expect("baseline PNG must be valid base64");
+            let native_img = image::load_from_memory(&native_bytes).expect("native PNG must decode").to_rgba8();
+            let baseline_img = image::load_from_memory(&baseline_bytes).expect("baseline PNG must decode").to_rgba8();
+            // Native rasterization (Task 12) and PDF's render_config (pdf.rs,
+            // target width 1920) are not guaranteed to produce identical
+            // pixel dimensions — resize the native render onto the baseline's
+            // canvas before diffing; pixel_diff_ratio's own equal-dimensions
+            // assert then always holds.
+            let native_img = image::imageops::resize(
+                &native_img,
+                baseline_img.width(),
+                baseline_img.height(),
+                image::imageops::FilterType::Triangle,
+            );
+
+            let ratio = pixel_diff_ratio(&baseline_img, &native_img);
+            assert!(
+                ratio < 0.05,
+                "{name} slide {i}: native render differs from Keynote.app baseline by {:.1}% (tolerance 5%)",
+                ratio * 100.0
+            );
         }
     }
 }
 ```
-
-(Последняя часть — декодирование конкретных PNG из `SlideContent`-вариантов и сам `assert!` — оставлена как шаг реализации: конкретный код зависит от финальной формы `SlideContent::ImageFrames`, дописывается по факту наличия Task 13.)
 
 - [ ] **Step 2: Прогнать вручную (не часть обычного CI/`cargo test`)**
 
