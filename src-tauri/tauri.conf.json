@@ -27,7 +27,8 @@
         "visible": false,
         "width": 1024,
         "height": 700,
-        "backgroundColor": "#101318"
+        "backgroundColor": "#101318",
+        "transparent": true
       }
     ],
     "security": {
