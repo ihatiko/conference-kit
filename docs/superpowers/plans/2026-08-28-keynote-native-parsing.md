@@ -775,10 +775,35 @@ git commit -m "feat: render TSD.GeometryArchive/FillArchive/StrokeArchive to an 
 - Create: `src-tauri/src/pipeline/keynote_native/render/text.rs`
 
 **Interfaces:**
-- Consumes: `schema::tswp::StorageArchive` (поле `text: String`) + стили из `CharacterStylePropertiesArchive` (`bold`, `italic`, `font_size`, `font_name`, `font_color`) и `ParagraphStylePropertiesArchive` (`alignment`) — какой символьный диапазон получает какой стиль определяется `ObjectAttributeTable`-полями `StorageArchive.table_char_style`/`table_para_style` (таблица «диапазон символов → индекс стиля», общий паттерн run-стилизации в iWork). Для MVP: **один стиль на весь текстовый блок** (взять первую запись каждой таблицы), с явным TODO-комментарием для расширения до много-run текста — см. риск ниже.
+- Consumes: `schema::tswp::StorageArchive` (поле `text: String` — вся строка блока целиком) + `table_char_style: ObjectAttributeTable`, реальная структура (проверено WebFetch на `TSWPArchives.proto`):
+  ```protobuf
+  message ObjectAttributeTable {
+    message ObjectAttribute {
+      required uint32 character_index = 1;
+      optional .TSP.Reference object = 2;
+    }
+    repeated .TSWP.ObjectAttributeTable.ObjectAttribute entries = 1;
+  }
+  ```
+  Это таблица **начал ран-стилей**: `entries[i].character_index` — индекс символа, с которого начинается действие стиля `entries[i].object` (ссылка на `CharacterStylePropertiesArchive`); стиль действует до `entries[i+1].character_index` (или до конца строки для последней записи). Полная поддержка много-run текста — разрезать `text` по этим границам и вызвать `render_text` для каждого куска со своим стилем.
 - Produces:
   ```rust
   pub fn render_text(text: &str, char_style: Option<&schema::tswp::CharacterStylePropertiesArchive>, x: f32, y: f32, width: f32) -> SvgFragment;
+
+  pub struct StyledRun<'a> {
+      pub text: &'a str,
+      pub style_ref: Option<u64>,
+  }
+
+  /// Разрезает `text` по границам, заданным `table_char_style.entries`,
+  /// возвращая один `StyledRun` на каждый непрерывный кусок с одним стилем.
+  pub fn split_into_runs<'a>(text: &'a str, table_char_style: &schema::tswp::ObjectAttributeTable) -> Vec<StyledRun<'a>>;
+
+  /// Рендерит все run'ы одного текстового блока как последовательность
+  /// `<tspan>` внутри одного `<text>`, каждый со своим стилем — так несколько
+  /// разноформатированных run'ов остаются одной строкой текста, а не
+  /// независимо позиционированными элементами.
+  pub fn render_text_runs(runs: &[StyledRun], resolve_style: impl Fn(u64) -> Option<schema::tswp::CharacterStylePropertiesArchive>, x: f32, y: f32) -> SvgFragment;
   ```
 
 - [ ] **Step 1: Падающий тест**
@@ -869,14 +894,185 @@ pub fn render_text(
 Run: `cd src-tauri && cargo test render::text::`
 Expected: PASS
 
-- [ ] **Step 4: Коммит**
+- [ ] **Step 4: Падающий тест на `split_into_runs` — резка строки по границам `ObjectAttributeTable.entries`**
+
+```rust
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+
+    fn table(entries: &[(u32, u64)]) -> schema::tswp::ObjectAttributeTable {
+        schema::tswp::ObjectAttributeTable {
+            entries: entries
+                .iter()
+                .map(|(idx, style_id)| schema::tswp::object_attribute_table::ObjectAttribute {
+                    character_index: Some(*idx),
+                    object: Some(schema::tsp::Reference { identifier: Some(*style_id) }),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn split_into_runs_cuts_the_string_at_each_entrys_character_index() {
+        // "обычный ЖИРНЫЙ хвост" — стиль 1 с индекса 0, стиль 2 с индекса 8, до конца строки
+        let text = "обычный ЖИРНЫЙ хвост";
+        let runs = split_into_runs(text, &table(&[(0, 1), (8, 2)]));
+
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "обычный ");
+        assert_eq!(runs[0].style_ref, Some(1));
+        assert_eq!(runs[1].text, "ЖИРНЫЙ хвост");
+        assert_eq!(runs[1].style_ref, Some(2));
+    }
+
+    #[test]
+    fn split_into_runs_returns_the_whole_string_as_one_run_when_the_table_is_empty() {
+        let runs = split_into_runs("простой текст", &table(&[]));
+
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].text, "простой текст");
+        assert_eq!(runs[0].style_ref, None);
+    }
+}
+```
+
+(`character_index` в реальном формате — индекс **символа** по UTF-16 code unit, как почти везде в iWork/Cocoa-производных форматах, не байтовый индекс Rust-строки; резать нужно по `char_indices()`/UTF-16 offset, не по `str[a..b]` напрямую — иначе многобайтовые русские буквы дадут неверную границу. Учитывать в реализации Step 5.)
+
+- [ ] **Step 5: Реализовать `split_into_runs`**
+
+```rust
+pub struct StyledRun<'a> {
+    pub text: &'a str,
+    pub style_ref: Option<u64>,
+}
+
+pub fn split_into_runs<'a>(text: &'a str, table: &schema::tswp::ObjectAttributeTable) -> Vec<StyledRun<'a>> {
+    if table.entries.is_empty() {
+        return vec![StyledRun { text, style_ref: None }];
+    }
+
+    // character_index в iWork считается по UTF-16 code units — строим
+    // таблицу "UTF-16 offset -> байтовый offset в Rust &str" один раз.
+    let mut utf16_to_byte = Vec::with_capacity(text.len() + 1);
+    let mut byte_offset = 0;
+    for ch in text.chars() {
+        for _ in 0..ch.len_utf16() {
+            utf16_to_byte.push(byte_offset);
+        }
+        byte_offset += ch.len_utf8();
+    }
+    utf16_to_byte.push(byte_offset); // конец строки
+
+    let mut runs = Vec::with_capacity(table.entries.len());
+    for (i, entry) in table.entries.iter().enumerate() {
+        let start_utf16 = entry.character_index.unwrap_or(0) as usize;
+        let start_byte = *utf16_to_byte.get(start_utf16).unwrap_or(&byte_offset);
+        let end_byte = table
+            .entries
+            .get(i + 1)
+            .and_then(|next| next.character_index)
+            .map(|idx| *utf16_to_byte.get(idx as usize).unwrap_or(&byte_offset))
+            .unwrap_or(byte_offset);
+        if start_byte >= end_byte {
+            continue;
+        }
+        runs.push(StyledRun {
+            text: &text[start_byte..end_byte],
+            style_ref: entry.object.as_ref().and_then(|r| r.identifier),
+        });
+    }
+    runs
+}
+```
+
+- [ ] **Step 6: Прогнать тесты Step 4**
+
+Run: `cd src-tauri && cargo test render::text::split_tests::`
+Expected: PASS
+
+- [ ] **Step 7: Падающий тест на `render_text_runs` — несколько run'ов внутри одного `<text>` как `<tspan>`-ы**
+
+```rust
+#[test]
+fn render_text_runs_emits_one_tspan_per_run_with_its_own_style_inside_one_text_element() {
+    let runs = vec![
+        StyledRun { text: "обычный ", style_ref: Some(1) },
+        StyledRun { text: "жирный", style_ref: Some(2) },
+    ];
+    let resolve = |id: u64| {
+        let mut style = schema::tswp::CharacterStylePropertiesArchive::default();
+        if id == 2 {
+            style.bold = Some(true);
+        }
+        Some(style)
+    };
+
+    let fragment = render_text_runs(&runs, resolve, 10.0, 20.0);
+
+    assert!(fragment.0.starts_with(r#"<text x="10" y="20">"#));
+    assert!(fragment.0.contains("<tspan>обычный </tspan>"));
+    assert!(fragment.0.contains(r#"<tspan font-weight="bold">жирный</tspan>"#));
+    assert!(fragment.0.ends_with("</text>"));
+}
+```
+
+- [ ] **Step 8: Реализовать `render_text_runs`, переиспользуя стилевые атрибуты из уже написанного `render_text` (вынести сборку строки атрибутов `font-family`/`font-size`/`font-weight`/`font-style`/`fill` в приватный хелпер `style_attrs`, вызываемый и из `render_text`, и из `render_text_runs` — иначе логика продублируется в двух местах)**
+
+```rust
+fn style_attrs(style: Option<&schema::tswp::CharacterStylePropertiesArchive>) -> String {
+    let Some(style) = style else { return String::new() };
+    let mut attrs = String::new();
+    if let Some(font) = &style.font_name {
+        attrs.push_str(&format!(r#" font-family="{}""#, escape_xml(font)));
+    }
+    if let Some(size) = style.font_size {
+        attrs.push_str(&format!(r#" font-size="{size}""#));
+    }
+    if style.bold == Some(true) {
+        attrs.push_str(r#" font-weight="bold""#);
+    }
+    if style.italic == Some(true) {
+        attrs.push_str(r#" font-style="italic""#);
+    }
+    if let Some(color) = &style.font_color {
+        let r = (color.red.unwrap_or(0.0) * 255.0).round() as u8;
+        let g = (color.green.unwrap_or(0.0) * 255.0).round() as u8;
+        let b = (color.blue.unwrap_or(0.0) * 255.0).round() as u8;
+        attrs.push_str(&format!(r#" fill="rgb({r},{g},{b})""#));
+    }
+    attrs
+}
+
+pub fn render_text_runs(
+    runs: &[StyledRun],
+    resolve_style: impl Fn(u64) -> Option<schema::tswp::CharacterStylePropertiesArchive>,
+    x: f32,
+    y: f32,
+) -> SvgFragment {
+    let mut body = String::new();
+    for run in runs {
+        let style = run.style_ref.and_then(&resolve_style);
+        let attrs = style_attrs(style.as_ref());
+        body.push_str(&format!("<tspan{attrs}>{}</tspan>", escape_xml(run.text)));
+    }
+    SvgFragment(format!(r#"<text x="{x}" y="{y}">{body}</text>"#))
+}
+```
+
+Обновить `render_text` (Step 2), чтобы он тоже использовал `style_attrs` вместо дублирования — заменить тело функции на вызов `style_attrs` + собственный `<text>`-конверт без `<tspan>` (однo-run случай остаётся более простым прямым путём, `render_text_runs` используется только когда в блоке реально больше одного run — см. Task 13 Step 4, где вызывающий код решает, звать `render_text` или `render_text_runs`, по длине `split_into_runs(...)`).
+
+- [ ] **Step 9: Прогнать все тесты `render::text::`**
+
+Run: `cd src-tauri && cargo test render::text::`
+Expected: PASS
+
+- [ ] **Step 10: Коммит**
 
 ```bash
 git add src-tauri/src/pipeline/keynote_native/render/text.rs
-git commit -m "feat: render TSWP text runs to SVG <text>, single-style-per-block MVP"
+git commit -m "feat: split TSWP text blocks into styled runs via ObjectAttributeTable, render as multi-tspan"
 ```
-
-**Риск, зафиксированный явно (не откладывается молча):** реальные Keynote-абзацы почти всегда содержат несколько run'ов с разными стилями внутри одного `StorageArchive` (например «жирное слово посреди обычного текста»), а этот шаг рендерит один стиль на весь блок. Полная поддержка много-run текста — расширение `render_text` на итерацию по `ObjectAttributeTable`-диапазонам вместо взятия первой записи; не делается в этой задаче, чтобы не блокировать остальной pipeline, но обязана быть закрыта до финального ревью плана (см. Task 15 — добавить туда пункт ревью, если к этому моменту не сделано отдельной follow-up задачей).
 
 ---
 
@@ -1214,10 +1410,27 @@ git commit -m "refactor: extract ChartSpec-based chart_render.rs shared by pptx 
 - Create: `src-tauri/src/pipeline/keynote_native/render/charts.rs`
 
 **Interfaces:**
-- Consumes: `schema::tsch::ChartArchive` (поле `grid: TSP.Reference` → резолвится в `schema::tsch::ChartGridArchive { grid_row: repeated GridRow }`, `GridRow { row_name: String, grid_value: repeated GridValue }`, `GridValue { numeric_value: Option<f64> }` — из спеки, подтверждено WebFetch на `TSCHArchives.proto`).
+- Consumes: `schema::tsch::ChartArchive` (поле `grid: TSP.Reference` → резолвится в `schema::tsch::ChartGridArchive`), реальная структура (проверено WebFetch на `TSCHArchives.proto`, дважды — первая выборка при подготовке спеки была неточной, эта перепроверена отдельно):
+  ```protobuf
+  message ChartGridArchive {
+    repeated string row_name = 1;
+    repeated string column_name = 2;
+    repeated .TSCH.ChartGridArchive.GridRow grid_row = 3;
+
+    message GridRow {
+      repeated .TSCH.ChartGridArchive.GridRow.GridValue value = 1;
+
+      message GridValue {
+        optional double numeric_value = 1;
+        optional double date_value = 2;
+      }
+    }
+  }
+  ```
+  Название строки (категория) — `row_name[i]` (параллельный массив, НЕ поле внутри `GridRow`). Название колонки (серии) — `column_name[j]`. Значение серии `j` в категории `i` — `grid_row[i].value[j].numeric_value`. Это уже даёт многосерийный график «бесплатно» — по числу `column_name`/`value`-элементов, без дополнительного маппинга.
 - Produces: `pub fn extract_chart_spec(chart: &schema::tsch::ChartArchive, grid: &schema::tsch::ChartGridArchive) -> chart_render::ChartSpec;`
 
-- [ ] **Step 1: Падающий тест**
+- [ ] **Step 1: Падающий тест — многосерийный график**
 
 ```rust
 use crate::pipeline::chart_render::{ChartKind, ChartSpec};
@@ -1227,50 +1440,76 @@ use crate::pipeline::keynote_native::schema;
 mod tests {
     use super::*;
 
+    fn grid_value(v: f64) -> schema::tsch::chart_grid_archive::grid_row::GridValue {
+        schema::tsch::chart_grid_archive::grid_row::GridValue { numeric_value: Some(v), date_value: None }
+    }
+
     #[test]
-    fn extract_chart_spec_reads_row_names_as_categories_and_values_per_series() {
-        let mut grid = schema::tsch::ChartGridArchive::default();
-        grid.grid_row.push(schema::tsch::GridRow {
-            row_name: Some("Q1".into()),
-            grid_value: vec![schema::tsch::GridValue { numeric_value: Some(10.0), ..Default::default() }],
-        });
-        grid.grid_row.push(schema::tsch::GridRow {
-            row_name: Some("Q2".into()),
-            grid_value: vec![schema::tsch::GridValue { numeric_value: Some(20.0), ..Default::default() }],
-        });
+    fn extract_chart_spec_reads_row_names_as_categories_and_one_series_per_column() {
+        let grid = schema::tsch::ChartGridArchive {
+            row_name: vec!["Q1".into(), "Q2".into()],
+            column_name: vec!["Выручка".into(), "Прибыль".into()],
+            grid_row: vec![
+                schema::tsch::chart_grid_archive::GridRow { value: vec![grid_value(100.0), grid_value(20.0)] },
+                schema::tsch::chart_grid_archive::GridRow { value: vec![grid_value(150.0), grid_value(30.0)] },
+            ],
+        };
         let chart = schema::tsch::ChartArchive::default(); // chart_type left default => Bar
 
         let spec = extract_chart_spec(&chart, &grid);
 
         assert_eq!(spec.categories, vec!["Q1", "Q2"]);
-        assert_eq!(spec.series.len(), 1);
-        assert_eq!(spec.series[0].1, vec![10.0, 20.0]);
+        assert_eq!(spec.series, vec![
+            ("Выручка".to_string(), vec![100.0, 150.0]),
+            ("Прибыль".to_string(), vec![20.0, 30.0]),
+        ]);
         assert!(matches!(spec.kind, ChartKind::Bar));
+    }
+
+    #[test]
+    fn extract_chart_spec_handles_a_single_series_grid_the_same_way() {
+        let grid = schema::tsch::ChartGridArchive {
+            row_name: vec!["A".into()],
+            column_name: vec!["s1".into()],
+            grid_row: vec![schema::tsch::chart_grid_archive::GridRow { value: vec![grid_value(5.0)] }],
+        };
+
+        let spec = extract_chart_spec(&schema::tsch::ChartArchive::default(), &grid);
+
+        assert_eq!(spec.series, vec![("s1".to_string(), vec![5.0])]);
     }
 }
 ```
 
-- [ ] **Step 2: Реализовать `extract_chart_spec`**
+(Точные вложенные имена модулей `schema::tsch::chart_grid_archive::grid_row::GridValue`, сгенерированные `prost-build` для вложенных `message`, зависят от того, как `prost` мапит nested messages в Rust-модули — свериться на этапе реализации с реальным сгенерированным кодом (`cargo doc --open` или чтение файла в `OUT_DIR`) и поправить путь, если он называется иначе; сама структура теста и алгоритм не меняются.)
 
-Свериться на этапе реализации с реальным типом/значениями `ChartArchive.chart_type` (перечисление типов графика — bar/line/pie/scatter/area, точные варианты не подтверждены отдельным fetch'ем) для маппинга в `ChartKind`; ниже — структура функции, каркас маппинга типа заполняется по факту чтения вендоренного `.proto`:
+- [ ] **Step 2: Реализовать `extract_chart_spec` — обход по колонкам (сериям), а не по первому значению строки**
+
+Свериться на этапе реализации с реальным типом/значениями `ChartArchive.chart_type` (перечисление типов графика — bar/line/pie/scatter/area, точные варианты не подтверждены отдельным fetch'ем в рамках этой сессии) для маппинга в `ChartKind`:
 
 ```rust
 pub fn extract_chart_spec(chart: &schema::tsch::ChartArchive, grid: &schema::tsch::ChartGridArchive) -> ChartSpec {
-    let categories: Vec<String> = grid.grid_row.iter().filter_map(|r| r.row_name.clone()).collect();
-    // MVP: одна серия, значение — первый grid_value каждой строки.
-    // Расширение до многосерийных графиков — по количеству grid_value на строку,
-    // тем же способом, что multi-run текст в Task 5: явный follow-up, не блокирует pipeline.
-    let values: Vec<f64> = grid.grid_row.iter().map(|r| r.grid_value.first().and_then(|v| v.numeric_value).unwrap_or(0.0)).collect();
+    let categories = grid.row_name.clone();
 
-    ChartSpec {
-        kind: map_chart_kind(chart), // см. TODO выше — заполнить по реальному chart_type enum
-        categories,
-        series: vec![("Series 1".to_string(), values)],
-    }
+    let series = grid
+        .column_name
+        .iter()
+        .enumerate()
+        .map(|(col_idx, name)| {
+            let values = grid
+                .grid_row
+                .iter()
+                .map(|row| row.value.get(col_idx).and_then(|v| v.numeric_value).unwrap_or(0.0))
+                .collect();
+            (name.clone(), values)
+        })
+        .collect();
+
+    ChartSpec { kind: map_chart_kind(chart), categories, series }
 }
 
 fn map_chart_kind(_chart: &schema::tsch::ChartArchive) -> ChartKind {
-    ChartKind::Bar // TODO(Step 2): заменить на реальный маппинг chart.chart_type → ChartKind
+    ChartKind::Bar // TODO(Step 2): заменить на реальный маппинг chart.chart_type → ChartKind после чтения вендоренного TSCHArchives.proto's chart_type enum
 }
 ```
 
@@ -1283,7 +1522,7 @@ Expected: PASS
 
 ```bash
 git add src-tauri/src/pipeline/keynote_native/render/charts.rs
-git commit -m "feat: extract ChartSpec from TSCH.ChartArchive/ChartGridArchive"
+git commit -m "feat: extract multi-series ChartSpec from TSCH.ChartArchive/ChartGridArchive"
 ```
 
 ---
@@ -1646,7 +1885,13 @@ pub fn render_keynote_native(path: &Path) -> Result<Vec<Slide>, PipelineError> {
 
 - [ ] **Step 4: Дописать реальную диспетчеризацию drawable_ref → конкретный render_* вызов**
 
-Для каждого `drawable_ref` в `visible` (Step 3): найти сообщение в `archive.messages` по `identifier == drawable_ref`, определить тип по `message_type` (сверить с `index/keynote.go`, как в Task 3 Step 1, отдельные ID для `ShapeArchive`/`ImageArchive`/`TableInfoArchive`/`ChartArchive`), задиспетчерить на `render::shapes::render_shape` / `render::images::render_image` (+ `archive::resolve_data_reference`) / `render::tables::render_table` / `render::charts::extract_chart_spec` + `chart_render::render_chart_png` (обёрнутый в `render::images::render_image` как встроенная картинка — см. спеку, «двойная растеризация»). Неизвестный `message_type` → `Err(ConversionWarning(...))` вместо паники (см. Task 11).
+Для каждого `drawable_ref` в `visible` (Step 3): найти сообщение в `archive.messages` по `identifier == drawable_ref`, определить тип по `message_type` (сверить с `index/keynote.go`, как в Task 3 Step 1, отдельные ID для `ShapeArchive`/`ImageArchive`/`TableInfoArchive`/`ChartArchive`), задиспетчерить на:
+- `ShapeArchive` → `render::shapes::render_shape`; если у фигуры есть текстовое содержимое (`ShapeArchive`/`TextualAttachmentArchive`-ссылка на `StorageArchive`) — дополнительно `render::text::split_into_runs` на `storage.text` с `storage.table_char_style`, и по результату: один run → `render::text::render_text`, больше одного → `render::text::render_text_runs` (резолвя каждый `style_ref` через `archive.messages` в `CharacterStylePropertiesArchive`, тем же паттерном, что `resolve_note_text` в Task 3);
+- `ImageArchive` → `archive::resolve_data_reference` + `render::images::render_image`;
+- таблица (`TableInfoArchive` или её реальный аналог — сверить точное имя message-типа в вендоренном `.proto`, не подтверждено отдельным fetch'ем) → `render::tables::render_table`;
+- `ChartArchive` → `render::charts::extract_chart_spec` + `chart_render::render_chart_png`, обёрнутый в `render::images::render_image` как встроенная картинка (см. спеку, «двойная растеризация»).
+
+Неизвестный `message_type` → `Err(ConversionWarning(...))` вместо паники (см. Task 11).
 
 - [ ] **Step 5: Прогнать интеграционный тест**
 
@@ -2232,7 +2477,7 @@ git commit -m "test: add manual pixel-diff verification against Keynote.app PDF 
 
 **Плейсхолдеры, оставленные явно (не молча):** Task 3 Step 1 (`SLIDE_ARCHIVE_MESSAGE_TYPE`), Task 9 Step 2 (`map_chart_kind`), Task 10 (маппинг `build_ref → drawable_ref` через `TSD.BuildArchive`), Task 6/7 (`TSP.DataReference`/`TSTablesArchives` точные поля) — все они помечены как «сверить с вендоренным `.proto`/`index/keynote.go` на этапе реализации» с конкретной командой для получения реального значения, а не как «сделать потом». Это следствие работы с недокументированным, реверс-инжиненным форматом (см. спеку, раздел «Риски») — заранее подтвердить каждое поле для ~15 archive-типов означало бы вручную вычитать весь `dunhamsteve/iwork` построчно до старта реализации, что сама спека прямо отвергает («это предметная область, которую нужно исследовать по ходу реализации»).
 
-**Не закрыто в этом плане, зафиксировано как известный gap:** много-run текст внутри одного текстового блока (Task 5) и много-серийные графики (Task 9) сведены к MVP «первый run/первая серия» с явным комментарием-предупреждением в коде — это сужение относительно «полного покрытия» из спеки. Раз пользователь явно выбирал «полное покрытие сразу», это стоит проговорить с ним отдельно перед стартом реализации, а не оставлять как молчаливое ограничение.
+**Ранее найденный gap — закрыт:** много-run текст (Task 5) и много-серийные графики (Task 9) изначально были сведены к MVP «первый run/первая серия» — сужение относительно заявленного «полного покрытия». По решению пользователя оба расширены до полной поддержки прямо в этом плане, на реальных полях `TSWP.ObjectAttributeTable` и `TSCH.ChartGridArchive.column_name`/`grid_row[i].value[j]` (перепроверены отдельным WebFetch каждый — вторая проверка `ChartGridArchive` разошлась с первой выборкой, использованной в исходной спеке: реальная схема хранит имена категорий и серий как два параллельных массива на уровне `ChartGridArchive`, а не поле `row_name` внутри `GridRow`; это исправлено в Task 9, спека не переписывалась, т.к. на уровне спеки формулировка «читать TSCH-архив» остаётся верной — расхождение было только в деталях реализации).
 
 ---
 
