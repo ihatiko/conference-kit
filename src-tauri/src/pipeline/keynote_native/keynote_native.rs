@@ -109,7 +109,7 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
         let frame_sets = builds::frames(&archive, node);
         let mut base64_pngs = Vec::with_capacity(frame_sets.len());
         for visible in &frame_sets {
-            let fragments = renderer.frame_fragments(node, visible);
+            let fragments = renderer.frame_fragments(node, visible)?;
             // The SVG stays in the slide's own layout points; rasterize()
             // scales it to the output resolution.
             let (svg, _warnings) = assemble_svg(&fragments, width, height);
@@ -185,56 +185,65 @@ impl<'a> Renderer<'a> {
         &self,
         node: &slide_tree::SlideNode,
         visible: &HashSet<u64>,
-    ) -> Vec<Result<SvgFragment, ConversionWarning>> {
+    ) -> Result<Vec<Result<SvgFragment, ConversionWarning>>, PipelineError> {
         let mut fragments = Vec::new();
         for drawable_ref in node.drawable_refs.iter().filter(|id| visible.contains(id)) {
-            self.render_drawable(*drawable_ref, 0, &mut fragments);
+            self.render_drawable(*drawable_ref, 0, &mut fragments)?;
         }
-        fragments
+        Ok(fragments)
     }
 
-    /// Groups nest, so a drawable can expand into several fragments.
-    /// `depth` guards against a corrupt file whose group references form a
-    /// cycle.
+    /// Two different kinds of "this element did not render", deliberately
+    /// kept apart:
+    ///
+    /// * A `ConversionWarning` pushed into `out` means **we do not support
+    ///   this kind of element** — an unknown `message_type`, or a table we
+    ///   have no schema for. Skipping it is the correct, honest outcome and
+    ///   the rest of the slide still renders.
+    /// * A returned `Err` means **we recognized the element, tried to build
+    ///   it, and failed** — a malformed payload, an unreadable image, a
+    ///   chart that would not draw. That is a real conversion failure and
+    ///   must reach the user, not leave a silently incomplete slide behind
+    ///   a line on stderr.
+    ///
+    /// Groups nest, so a drawable can expand into several fragments; `depth`
+    /// guards against a corrupt file whose group references form a cycle.
     fn render_drawable(
         &self,
         id: u64,
         depth: u32,
         out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
-    ) {
+    ) -> Result<(), PipelineError> {
         const MAX_GROUP_DEPTH: u32 = 16;
 
         let Some(message) = self.by_id.get(&id) else {
-            out.push(Err(ConversionWarning(format!("drawable {id} not found in archive"))));
-            return;
+            return Err(PipelineError::KeynoteRenderFailed(format!(
+                "slide references drawable {id}, which is not in the archive"
+            )));
         };
 
         match message.message_type {
-            message_type::SHAPE => out.push(self.render_plain_shape(id)),
-            message_type::SHAPE_INFO => self.render_shape_with_text(id, out),
-            message_type::IMAGE => out.push(self.render_image_drawable(id)),
-            message_type::CHART_DRAWABLE => out.push(self.render_chart(id, message)),
+            message_type::SHAPE => out.push(Ok(self.render_plain_shape(id)?)),
+            message_type::SHAPE_INFO => self.render_shape_with_text(id, out)?,
+            message_type::IMAGE => out.push(Ok(self.render_image_drawable(id)?)),
+            message_type::CHART_DRAWABLE => out.push(Ok(self.render_chart(id, message)?)),
             message_type::GROUP => {
                 if depth >= MAX_GROUP_DEPTH {
-                    out.push(Err(ConversionWarning(format!(
+                    return Err(PipelineError::KeynoteRenderFailed(format!(
                         "group {id} nested deeper than {MAX_GROUP_DEPTH} levels"
-                    ))));
-                    return;
+                    )));
                 }
-                match self.decode::<schema::tsd::GroupArchive>(id) {
-                    Some(group) => {
-                        for child in &group.children {
-                            self.render_drawable(child.identifier, depth + 1, out);
-                        }
-                    }
-                    None => out.push(Err(ConversionWarning(format!(
+                let group = self.decode::<schema::tsd::GroupArchive>(id).ok_or_else(|| {
+                    PipelineError::KeynoteRenderFailed(format!(
                         "drawable {id} is not a decodable TSD.GroupArchive"
-                    )))),
+                    ))
+                })?;
+                for child in &group.children {
+                    self.render_drawable(child.identifier, depth + 1, out)?;
                 }
             }
             // No `TST` .proto is vendored, so a table's contents cannot be
-            // decoded at all yet. Recognized-but-unsupported is still a
-            // warning, not a hard failure: the rest of the slide renders.
+            // decoded at all — unsupported element type, not a build failure.
             message_type::TABLE_INFO => out.push(Err(ConversionWarning(format!(
                 "drawable {id} is a TST.TableInfoArchive; no TST schema is vendored, so tables are skipped"
             )))),
@@ -242,12 +251,15 @@ impl<'a> Renderer<'a> {
                 "drawable {id} has unhandled message_type {other}"
             )))),
         }
+        Ok(())
     }
 
-    fn render_plain_shape(&self, id: u64) -> Result<SvgFragment, ConversionWarning> {
-        let shape: schema::tsd::ShapeArchive = self
-            .decode(id)
-            .ok_or_else(|| ConversionWarning(format!("drawable {id} is not a decodable TSD.ShapeArchive")))?;
+    fn render_plain_shape(&self, id: u64) -> Result<SvgFragment, PipelineError> {
+        let shape: schema::tsd::ShapeArchive = self.decode(id).ok_or_else(|| {
+            PipelineError::KeynoteRenderFailed(format!(
+                "drawable {id} is not a decodable TSD.ShapeArchive"
+            ))
+        })?;
         Ok(self.shape_fragment(&shape))
     }
 
@@ -258,28 +270,28 @@ impl<'a> Renderer<'a> {
         &self,
         id: u64,
         out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
-    ) {
-        let Some(info) = self.decode::<schema::tswp::ShapeInfoArchive>(id) else {
-            out.push(Err(ConversionWarning(format!(
+    ) -> Result<(), PipelineError> {
+        let info = self.decode::<schema::tswp::ShapeInfoArchive>(id).ok_or_else(|| {
+            PipelineError::KeynoteRenderFailed(format!(
                 "drawable {id} is not a decodable TSWP.ShapeInfoArchive"
-            ))));
-            return;
-        };
+            ))
+        })?;
 
         out.push(Ok(self.shape_fragment(&info.super_)));
 
-        let Some(storage_ref) = info.contained_storage else { return };
-        let Some(storage) = self.decode::<schema::tswp::StorageArchive>(storage_ref.identifier)
-        else {
-            out.push(Err(ConversionWarning(format!(
-                "text storage {} of shape {id} is not a decodable TSWP.StorageArchive",
-                storage_ref.identifier
-            ))));
-            return;
-        };
+        let Some(storage_ref) = info.contained_storage else { return Ok(()) };
+        let storage = self
+            .decode::<schema::tswp::StorageArchive>(storage_ref.identifier)
+            .ok_or_else(|| {
+                PipelineError::KeynoteRenderFailed(format!(
+                    "text storage {} of shape {id} is not a decodable TSWP.StorageArchive",
+                    storage_ref.identifier
+                ))
+            })?;
         if let Some(fragment) = self.text_fragment(&info.super_, &storage) {
             out.push(Ok(fragment));
         }
+        Ok(())
     }
 
     fn text_fragment(
@@ -339,25 +351,43 @@ impl<'a> Renderer<'a> {
         )
     }
 
-    fn render_image_drawable(&self, id: u64) -> Result<SvgFragment, ConversionWarning> {
-        let image: schema::tsd::ImageArchive = self
-            .decode(id)
-            .ok_or_else(|| ConversionWarning(format!("drawable {id} is not a decodable TSD.ImageArchive")))?;
-        let data = image
-            .data
-            .ok_or_else(|| ConversionWarning(format!("image {id} has no data reference")))?;
-        let file_name = self
-            .data_files
-            .get(&data.identifier)
-            .ok_or_else(|| ConversionWarning(format!(
+    fn render_image_drawable(&self, id: u64) -> Result<SvgFragment, PipelineError> {
+        let image: schema::tsd::ImageArchive = self.decode(id).ok_or_else(|| {
+            PipelineError::KeynoteRenderFailed(format!(
+                "drawable {id} is not a decodable TSD.ImageArchive"
+            ))
+        })?;
+        let data = image.data.ok_or_else(|| {
+            PipelineError::KeynoteRenderFailed(format!("image {id} has no data reference"))
+        })?;
+        let file_name = self.data_files.get(&data.identifier).ok_or_else(|| {
+            PipelineError::KeynoteRenderFailed(format!(
                 "image {id} references data {} which TSP.PackageMetadata does not list",
                 data.identifier
-            )))?;
+            ))
+        })?;
+        // Propagates: a picture the deck says is there but that we cannot
+        // read is a failed conversion, not an unsupported feature. Dropping
+        // it would hand back a slide with a hole in it and call that success.
+        //
+        // Deliberately re-tagged as KeynoteRenderFailed: resolve_data_reference
+        // reports a missing zip entry as KeynoteSchemaUnrecognized, which is
+        // right for "this is not a .key at all" but wrong here — letting it
+        // through unchanged would make one unreadable image bounce the whole
+        // deck into the Keynote.app fallback, the exact silent degradation
+        // the native path exists to avoid.
+        //
         // ponytail: reopens the .key zip once per image. Fine for a deck's
         // worth of pictures; hoist the zip handle into `Renderer` if a real
         // fixture shows the reopen cost mattering.
-        let (bytes, mime) = archive::resolve_data_reference(self.key_path, &format!("Data/{file_name}"))
-            .map_err(|e| ConversionWarning(format!("image {id} data could not be read: {e}")))?;
+        let (bytes, mime) =
+            archive::resolve_data_reference(self.key_path, &format!("Data/{file_name}")).map_err(
+                |e| {
+                    PipelineError::KeynoteRenderFailed(format!(
+                        "image {id} data could not be read: {e}"
+                    ))
+                },
+            )?;
 
         let (x, y, w, h) = geometry_box(image.super_.geometry.as_ref());
         Ok(render_image(&bytes, &mime, x, y, w, h))
@@ -366,31 +396,31 @@ impl<'a> Renderer<'a> {
     /// The spec's "double rasterization": the chart is drawn to a PNG by
     /// `chart_render`, then embedded into the slide SVG as an ordinary
     /// image, so it rasterizes a second time with the rest of the slide.
-    fn render_chart(
-        &self,
-        id: u64,
-        message: &RawMessage,
-    ) -> Result<SvgFragment, ConversionWarning> {
-        let drawable: schema::tsch::ChartDrawableArchive = self
-            .decode(id)
-            .ok_or_else(|| ConversionWarning(format!("drawable {id} is not a decodable TSCH.ChartDrawableArchive")))?;
+    fn render_chart(&self, id: u64, message: &RawMessage) -> Result<SvgFragment, PipelineError> {
+        let failed = |reason: String| PipelineError::KeynoteRenderFailed(reason);
+
+        let drawable: schema::tsch::ChartDrawableArchive = self.decode(id).ok_or_else(|| {
+            failed(format!("drawable {id} is not a decodable TSCH.ChartDrawableArchive"))
+        })?;
         let chart_bytes = extension_bytes(&message.payload, CHART_ARCHIVE_EXTENSION_FIELD)
-            .ok_or_else(|| ConversionWarning(format!("chart {id} carries no TSCH.ChartArchive extension")))?;
+            .ok_or_else(|| failed(format!("chart {id} carries no TSCH.ChartArchive extension")))?;
         let chart = schema::tsch::ChartArchive::decode(chart_bytes)
-            .map_err(|e| ConversionWarning(format!("chart {id} extension is not a ChartArchive: {e}")))?;
+            .map_err(|e| failed(format!("chart {id} extension is not a ChartArchive: {e}")))?;
         let grid = chart
             .grid
             .as_ref()
-            .ok_or_else(|| ConversionWarning(format!("chart {id} has no data grid")))?;
+            .ok_or_else(|| failed(format!("chart {id} has no data grid")))?;
 
         let (x, y, w, h) = geometry_box(drawable.super_.as_ref().and_then(|s| s.geometry.as_ref()));
         if w <= 0.0 || h <= 0.0 {
-            return Err(ConversionWarning(format!("chart {id} has a zero-sized frame")));
+            return Err(failed(format!("chart {id} has a zero-sized frame")));
         }
 
+        // Propagates as ChartRenderFailed, untouched: a chart we recognized
+        // and could not draw is a real failure. Turning it into a warning
+        // would report the deck as converted with the chart just missing.
         let spec = charts::extract_chart_spec(&chart, grid);
-        let png = chart_render::render_chart_png(&spec, w.round() as u32, h.round() as u32)
-            .map_err(|e| ConversionWarning(format!("chart {id} failed to render: {e}")))?;
+        let png = chart_render::render_chart_png(&spec, w.round() as u32, h.round() as u32)?;
         Ok(render_image(&png, "image/png", x, y, w, h))
     }
 }
@@ -734,7 +764,7 @@ mod tests {
         let node = &slide_tree::slides(&archive).unwrap()[0];
         let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
 
-        let fragments = renderer.frame_fragments(node, &visible);
+        let fragments = renderer.frame_fragments(node, &visible).expect("a well-formed slide must render");
         let (svg, warnings) = assemble_svg(&fragments, 100.0, 100.0);
 
         assert!(warnings.is_empty(), "a texted shape must not warn: {warnings:?}");
@@ -754,7 +784,8 @@ mod tests {
         let node = &slide_tree::slides(&archive).unwrap()[0];
         let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
 
-        let (svg, _) = assemble_svg(&renderer.frame_fragments(node, &visible), 10.0, 10.0);
+        let fragments = renderer.frame_fragments(node, &visible).expect("a well-formed slide must render");
+        let (svg, _) = assemble_svg(&fragments, 10.0, 10.0);
 
         let first = svg.find(r#"x="1""#).unwrap();
         let second = svg.find(r#"x="2""#).unwrap();

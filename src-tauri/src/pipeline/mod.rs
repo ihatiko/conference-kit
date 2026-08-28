@@ -55,22 +55,33 @@ pub fn detect_format(path: &Path) -> Result<Format, PipelineError> {
     }
 }
 
+/// Whether a native-Keynote-rendering failure earns a second attempt via
+/// Keynote.app's own export.
+///
+/// Exactly one error means "yes": `KeynoteSchemaUnrecognized`, i.e. we could
+/// not parse the file's envelope at all, so we have no basis to claim the
+/// native renderer understood it. Everything else — a malformed drawable, an
+/// unreadable image, a chart that would not draw, an I/O failure — means we
+/// *did* recognize the file and something inside it genuinely failed. Those
+/// must surface to the user rather than silently degrading to the slow,
+/// lossy, Keynote.app-dependent path.
+///
+/// Split out of `convert()` so the rule can be tested directly, without
+/// depending on whether the machine running the tests has Keynote installed.
+fn should_fall_back_to_keynote_app(err: &PipelineError) -> bool {
+    matches!(err, PipelineError::KeynoteSchemaUnrecognized(_))
+}
+
 pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
     let slides = match detect_format(path)? {
         Format::Pdf => pdf::render_pdf(path)?,
         Format::Pptx => pptx::render_pptx(path)?,
         // Native rendering first; Keynote.app is the emergency fallback, not
-        // the normal route. Only KeynoteSchemaUnrecognized ("we could not
-        // even parse the envelope") falls back — every other error means we
-        // *did* recognize the file and something inside it genuinely failed,
-        // which must surface instead of silently degrading to the slow,
-        // Keynote.app-dependent path.
+        // the normal route.
         Format::Key => match keynote_native::render_keynote_native(path) {
             Ok(slides) => slides,
-            Err(PipelineError::KeynoteSchemaUnrecognized(reason)) => {
-                eprintln!(
-                    "keynote_native: falling back to Keynote.app export (unrecognized schema: {reason})"
-                );
+            Err(err) if should_fall_back_to_keynote_app(&err) => {
+                eprintln!("keynote_native: falling back to Keynote.app export ({err})");
                 let exported = keynote::export_key_to_pptx(path)?;
                 pptx::render_pptx(&exported)?
             }
@@ -114,6 +125,33 @@ mod tests {
     #[test]
     fn rejects_missing_extension() {
         assert!(detect_format(Path::new("talk")).is_err());
+    }
+
+    #[test]
+    fn only_an_unrecognized_schema_falls_back_to_keynote_app() {
+        // The core constraint of the native path, pinned without needing
+        // Keynote.app: an envelope we could not parse may be retried through
+        // Keynote's own export; anything we recognized and then failed to
+        // render must reach the user instead of silently degrading.
+        assert!(should_fall_back_to_keynote_app(
+            &PipelineError::KeynoteSchemaUnrecognized("not a zip".into())
+        ));
+
+        for err in [
+            PipelineError::KeynoteRenderFailed("bad shape".into()),
+            PipelineError::ChartRenderFailed("chart would not draw".into()),
+            PipelineError::PptxConversionFailed("boom".into()),
+            PipelineError::PdfRenderingFailed("boom".into()),
+            PipelineError::KeynoteExportFailed("boom".into()),
+            PipelineError::KeynoteNotInstalled,
+            PipelineError::UnsupportedExtension("odp".into()),
+            PipelineError::Io(std::io::Error::other("disk gone")),
+        ] {
+            assert!(
+                !should_fall_back_to_keynote_app(&err),
+                "{err:?} must propagate to the user, not silently degrade to the Keynote.app path"
+            );
+        }
     }
 
     /// A `.key` that unzips fine but holds no `.iwa`, i.e. the one thing
