@@ -1,9 +1,7 @@
 use crate::deck::{Overlay, OverlayContent};
+use crate::pipeline::chart_render::{render_chart_png, ChartKind, ChartSpec};
 use crate::pipeline::video_overlay::{read_zip_entry_string, rel_target, slide_rel_ids, slide_size_emu};
 use crate::pipeline::PipelineError;
-use charming::component::Axis;
-use charming::series::Bar;
-use charming::{Chart, ImageFormat, ImageRenderer};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 use std::path::Path;
@@ -142,13 +140,12 @@ fn bar_chart_series(chart_xml: &str) -> Option<(Vec<String>, Vec<f64>)> {
 }
 
 fn render_bar_chart_png(categories: Vec<String>, values: Vec<f64>, width_px: u32, height_px: u32) -> Option<Vec<u8>> {
-    let chart = Chart::new()
-        .x_axis(Axis::new().data(categories))
-        .y_axis(Axis::new())
-        .series(Bar::new().data(values));
-
-    let mut renderer = ImageRenderer::new(width_px, height_px);
-    renderer.render_format(ImageFormat::Png, &chart).ok()
+    let spec = ChartSpec {
+        kind: ChartKind::Bar,
+        categories,
+        series: vec![(String::new(), values)],
+    };
+    render_chart_png(&spec, width_px, height_px).ok()
 }
 
 pub fn extract_chart_overlays(

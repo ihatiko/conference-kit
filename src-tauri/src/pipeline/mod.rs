@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::deck::Deck;
 
 pub mod chart_overlay;
+pub mod chart_render;
 pub mod keynote;
 pub mod keynote_native;
 pub mod notes;
