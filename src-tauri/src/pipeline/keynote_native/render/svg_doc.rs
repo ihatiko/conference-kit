@@ -1,7 +1,9 @@
 use super::shapes::SvgFragment;
 
+#[allow(dead_code)] // not wired into the conversion pipeline yet (Task 13)
 pub struct ConversionWarning(pub String);
 
+#[allow(dead_code)] // not wired into the conversion pipeline yet (Task 13)
 pub fn assemble_svg(fragments: &[Result<SvgFragment, ConversionWarning>], width: f32, height: f32) -> (String, Vec<ConversionWarning>) {
     let mut svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#);
     let mut warnings = Vec::new();
