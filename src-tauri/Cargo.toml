@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+prost-build = "0.13"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -32,6 +33,8 @@ pptx2html-core = { git = "https://github.com/kim62210/pptx2html-turbo", tag = "v
 charming = { version = "0.6", features = ["ssr", "ssr-raster"] }
 tokio = { version = "1", features = ["time"] }
 tauri-plugin-dialog = "2"
+prost = "0.13"
+snap = "1"
 # E2E testing only (WebdriverIO's @wdio/tauri-service, embedded provider for
 # macOS). Optional + feature-gated rather than #[cfg(debug_assertions)]:
 # WDIO's own docs require a --release build for realistic test timing, and

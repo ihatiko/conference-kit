@@ -4,6 +4,7 @@ use crate::deck::Deck;
 
 pub mod chart_overlay;
 pub mod keynote;
+pub mod keynote_native;
 pub mod notes;
 pub mod pdf;
 pub mod pptx;

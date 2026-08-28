@@ -1,0 +1,4 @@
+These .proto files are vendored verbatim from dunhamsteve/iwork
+(https://github.com/dunhamsteve/iwork), MIT License, itself building on
+Sean Patrick O'Brien's reverse-engineering of Apple's undocumented iWork
+archive format. Not modified from upstream.
