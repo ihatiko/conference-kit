@@ -147,43 +147,15 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
     }
 
     // tauri.conf.json's `backgroundColor` sets this at window-*creation*
-    // time, covering both the NSWindow and the WKWebView's own opaque
-    // default canvas (macOS needs both set, or the webview's white canvas
-    // hides the window color regardless — see tauri-apps/tauri#1564). But
-    // apply_plan itself runs after creation, on every launch and again
-    // whenever watch_for_display_changes detects a topology change — set it
-    // again here so a resize/reposition/show sequence can't leave either
-    // window back on its unstyled default white.
+    // time already, but apply_plan runs after creation (on every launch,
+    // and again whenever watch_for_display_changes detects a topology
+    // change) and repositions/resizes/shows both windows — set it again
+    // here so that sequence can't leave either window on its unstyled
+    // default white for the brief window before first paint.
     speaker.set_background_color(Some(APP_BACKGROUND))?;
     audience.set_background_color(Some(APP_BACKGROUND))?;
 
-    // Confirmed on real hardware: `set_background_color` above is not
-    // sufficient by itself on macOS — the WKWebView's own opaque white
-    // canvas still shows through (tauri-apps/tauri#1564 has multiple
-    // independent reports of the tauri/wry-level API "not reacting" on
-    // macOS specifically). The `speaker` window is configured
-    // `"transparent": true` in tauri.conf.json so there's no native opaque
-    // backing fighting the page's own paint, and this sets the NSWindow's
-    // background directly via the raw AppKit API — the combination that's
-    // actually been reported working on macOS.
-    set_native_background(&speaker, APP_BACKGROUND);
-
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn set_native_background(window: &tauri::WebviewWindow, color: Color) {
-    use objc2_app_kit::{NSColor, NSWindow};
-
-    let Ok(ns_window_ptr) = window.ns_window() else { return };
-    let ns_window: &NSWindow = unsafe { &*(ns_window_ptr as *mut NSWindow) };
-    let nscolor = NSColor::colorWithRed_green_blue_alpha(
-        color.0 as f64 / 255.0,
-        color.1 as f64 / 255.0,
-        color.2 as f64 / 255.0,
-        color.3 as f64 / 255.0,
-    );
-    ns_window.setBackgroundColor(Some(&nscolor));
 }
 
 fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
