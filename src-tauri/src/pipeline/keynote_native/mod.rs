@@ -1,3 +1,8 @@
+// #[allow(dead_code)]: open()/Archive/RawMessage aren't called outside tests
+// yet — Task 3 wires them into the conversion pipeline.
+#[allow(dead_code)]
+pub mod archive;
+
 #[allow(dead_code)]
 pub mod schema {
     // Module names match prost-build output from .proto package declarations

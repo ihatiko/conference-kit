@@ -29,6 +29,8 @@ pub enum PipelineError {
     PptxConversionFailed(String),
     #[error("pdf rendering failed: {0}")]
     PdfRenderingFailed(String),
+    #[error("keynote schema not recognized: {0}")]
+    KeynoteSchemaUnrecognized(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
