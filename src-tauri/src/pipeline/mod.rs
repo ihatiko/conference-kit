@@ -28,6 +28,8 @@ pub enum PipelineError {
     KeynoteExportFailed(String),
     #[error("pptx conversion failed: {0}")]
     PptxConversionFailed(String),
+    #[error("chart render failed: {0}")]
+    ChartRenderFailed(String),
     #[error("pdf rendering failed: {0}")]
     PdfRenderingFailed(String),
     #[error("keynote schema not recognized: {0}")]

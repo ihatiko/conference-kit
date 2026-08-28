@@ -90,7 +90,7 @@ pub fn render_chart_png(spec: &ChartSpec, width: u32, height: u32) -> Result<Vec
     let mut renderer = ImageRenderer::new(width, height);
     renderer
         .render_format(ImageFormat::Png, &chart)
-        .map_err(|e| PipelineError::PptxConversionFailed(format!("chart render failed: {e}")))
+        .map_err(|e| PipelineError::ChartRenderFailed(e.to_string()))
 }
 
 #[cfg(test)]
