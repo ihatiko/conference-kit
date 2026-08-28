@@ -1,6 +1,10 @@
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize};
+use tauri::{window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize};
+
+// Matches the dark theme's `body { background: #101318 }` in both
+// speaker.html and audience.html.
+const APP_BACKGROUND: Color = Color(16, 19, 24, 255);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MonitorInfo {
@@ -141,6 +145,18 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
             audience.show()?;
         }
     }
+
+    // tauri.conf.json's `backgroundColor` sets this at window-*creation*
+    // time, covering both the NSWindow and the WKWebView's own opaque
+    // default canvas (macOS needs both set, or the webview's white canvas
+    // hides the window color regardless — see tauri-apps/tauri#1564). But
+    // apply_plan itself runs after creation, on every launch and again
+    // whenever watch_for_display_changes detects a topology change — set it
+    // again here so a resize/reposition/show sequence can't leave either
+    // window back on its unstyled default white.
+    speaker.set_background_color(Some(APP_BACKGROUND))?;
+    audience.set_background_color(Some(APP_BACKGROUND))?;
+
     Ok(())
 }
 
