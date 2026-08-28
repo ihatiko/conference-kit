@@ -29,7 +29,9 @@ pub fn render_pptx(path: &Path) -> Result<Vec<Slide>, PipelineError> {
             .map_err(|e| PipelineError::PptxConversionFailed(format!("slide {i}: {e}")))?;
 
         slides.push(Slide {
-            content: SlideContent::Html { markup: strip_diagnostics_script(&result.html) },
+            content: SlideContent::Html {
+                markup: strip_global_style_leaks(&strip_diagnostics_script(&result.html)),
+            },
             notes: notes.get(i).cloned().flatten(),
             is_probably_notes_export: false,
             overlays: video_overlays
@@ -68,9 +70,85 @@ fn strip_diagnostics_script(html: &str) -> String {
     result
 }
 
+// THE root cause of the "pptx opens, background goes white; PDF never
+// does" bug: pptx2html-core's markup is a full mini-document, complete
+// with its own `<style>` block — and that block's very first two rules
+// are `* { margin: 0; padding: 0; box-sizing: border-box; }` and
+// `body { background: #f0f0f0; font-family: 'Calibri', ...; }`. The app
+// inserts this markup via `container.innerHTML = ...` (src/shared/
+// render-slide.ts), and a <style> tag takes effect on the *whole
+// document* regardless of where in the DOM it physically ends up — so
+// every pptx slide rendered (current, next, and every thumbnail) was
+// injecting a rule that repaints our own dark theme's <body> background
+// light gray, permanently, until something else happened to reset it.
+// None of this is visible from a plain-CSS read of our own stylesheet,
+// which is why it took this long to find: the leak originates entirely
+// inside third-party markup we don't control the source of.
+//
+// The rest of that <style> block (`.pptx-container`, `.shape`,
+// `.text-body`, the `.chart-*` family, etc.) is load-bearing for the
+// pptx content's own internal layout and must survive — only these two
+// globally-scoped reset rules get removed, leaving everything else
+// intact. Matched by requiring a leading newline immediately before the
+// selector, so `.text-body { ... }` (which also contains the substring
+// "body {") is never mistaken for the bare `body { ... }` rule.
+fn strip_global_style_leaks(html: &str) -> String {
+    let mut result = html.to_string();
+    for needle in ["\n* {", "\nbody {"] {
+        let Some(needle_start) = result.find(needle) else { continue };
+        let rule_start = needle_start + 1; // keep the leading newline itself
+        let Some(brace_open_rel) = result[rule_start..].find('{') else { continue };
+        let brace_open = rule_start + brace_open_rel;
+        let Some(brace_close_rel) = result[brace_open..].find('}') else { continue };
+        let brace_close = brace_open + brace_close_rel + 1;
+        result.replace_range(rule_start..brace_close, "");
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_global_style_leaks_removes_the_star_and_body_reset_rules() {
+        let html = concat!(
+            "<style>\n",
+            "* { margin: 0; padding: 0; box-sizing: border-box; }\n",
+            "body { background: #f0f0f0; font-family: 'Calibri', 'Malgun Gothic', sans-serif; }\n",
+            ".pptx-container { display: flex; }\n",
+            "</style>",
+        );
+
+        let stripped = strip_global_style_leaks(html);
+
+        assert!(!stripped.contains("background: #f0f0f0"), "the leaking body background rule must be gone");
+        assert!(!stripped.contains("box-sizing: border-box"), "the leaking universal reset rule must be gone");
+        assert!(stripped.contains(".pptx-container { display: flex; }"), "unrelated rules must survive untouched");
+    }
+
+    #[test]
+    fn strip_global_style_leaks_does_not_touch_text_body_rules() {
+        let html = concat!(
+            "<style>\n",
+            ".text-body {\n",
+            "  width: 100%;\n",
+            "}\n",
+            "</style>",
+        );
+
+        assert_eq!(
+            strip_global_style_leaks(html), html,
+            ".text-body must never be mistaken for the bare `body` selector"
+        );
+    }
+
+    #[test]
+    fn strip_global_style_leaks_is_a_no_op_when_absent() {
+        let html = "<style>.foo { color: red; }</style>";
+
+        assert_eq!(strip_global_style_leaks(html), html);
+    }
 
     fn fixture_path() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.pptx")
@@ -110,6 +188,10 @@ mod tests {
                     assert!(
                         !markup.contains("pptx2html-diagnostics"),
                         "the inert diagnostics script must never reach app-rendered markup"
+                    );
+                    assert!(
+                        !markup.contains("\nbody {") && !markup.contains("\n* {"),
+                        "the leaking global `*`/`body` reset rules must never reach app-rendered markup"
                     );
                 }
                 SlideContent::Image { .. } => panic!("pptx slides must render as Html, not Image"),
