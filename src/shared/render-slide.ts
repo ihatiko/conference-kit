@@ -16,7 +16,7 @@ export function disposeSlideRender(container: HTMLElement): void {
   resizeObservers.delete(container);
 }
 
-export function renderSlideInto(container: HTMLElement, slide: SlideLike | null): void {
+export function renderSlideInto(container: HTMLElement, slide: SlideLike | null, frameIndex = 0): void {
   resizeObservers.get(container)?.disconnect();
   resizeObservers.delete(container);
 
@@ -26,6 +26,15 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null)
   if (slide.content.kind === "Image") {
     const img = document.createElement("img");
     img.src = `data:image/png;base64,${slide.content.base64_png}`;
+    img.style.width = "100%";
+    img.style.height = "100%";
+    img.style.objectFit = "contain";
+    container.appendChild(img);
+  } else if (slide.content.kind === "ImageFrames") {
+    const frames = slide.content.base64_pngs;
+    const clamped = Math.min(Math.max(frameIndex, 0), frames.length - 1);
+    const img = document.createElement("img");
+    img.src = `data:image/png;base64,${frames[clamped]}`;
     img.style.width = "100%";
     img.style.height = "100%";
     img.style.objectFit = "contain";
@@ -60,7 +69,7 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null)
         })()
       : [];
 
-  if (slide.content.kind !== "Image") {
+  if (slide.content.kind === "Html") {
     // The container's box size (a speaker preview, a thumbnail, the
     // audience stage) can change after this slide was rendered into it —
     // most commonly the user resizing the speaker window — independently

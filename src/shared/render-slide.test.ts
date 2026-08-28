@@ -19,6 +19,51 @@ describe("renderSlideInto", () => {
     expect(img?.src).toBe("data:image/png;base64,AAAA");
   });
 
+  it("renders the frame at frameIndex for an ImageFrames slide, not always the first one", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "ImageFrames", base64_pngs: ["frame0", "frame1"] },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    };
+
+    renderSlideInto(container, slide, 1);
+
+    const img = container.querySelector("img");
+    expect(img?.src).toContain("base64,frame1");
+  });
+
+  it("defaults to frame 0 for an ImageFrames slide when frameIndex is omitted", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "ImageFrames", base64_pngs: ["frame0", "frame1"] },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    };
+
+    renderSlideInto(container, slide);
+
+    const img = container.querySelector("img");
+    expect(img?.src).toContain("base64,frame0");
+  });
+
+  it("clamps an out-of-range frameIndex to the last available frame", () => {
+    const container = document.createElement("div");
+    const slide: SlideLike = {
+      content: { kind: "ImageFrames", base64_pngs: ["frame0", "frame1"] },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    };
+
+    renderSlideInto(container, slide, 99);
+
+    const img = container.querySelector("img");
+    expect(img?.src).toContain("base64,frame1");
+  });
+
   it("renders an Html slide by setting sandboxed HTML content", () => {
     const container = document.createElement("div");
     const slide: SlideLike = {

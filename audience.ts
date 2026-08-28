@@ -8,18 +8,19 @@ const confirmButton = document.getElementById("notes-export-confirm")!;
 
 let confirmed = false;
 let pendingSlide: SlideLike | null = null;
+let pendingFrame = 0;
 
 confirmButton.addEventListener("click", () => {
   confirmed = true;
   overlay.style.display = "none";
   stage.style.filter = "";
   if (pendingSlide) {
-    renderSlideInto(stage, pendingSlide);
+    renderSlideInto(stage, pendingSlide, pendingFrame);
     pendingSlide = null;
   }
 });
 
-function showSlide(slide: SlideLike): void {
+function showSlide(slide: SlideLike, frame: number): void {
   // Gate synchronously on the per-slide flag already in the payload — no
   // await between deciding to withhold a render and actually withholding
   // it. An async gate here (e.g. checking the whole deck via IPC first)
@@ -28,6 +29,7 @@ function showSlide(slide: SlideLike): void {
   // the leak this feature exists to prevent.
   if (slide.is_probably_notes_export && !confirmed) {
     pendingSlide = slide;
+    pendingFrame = frame;
     stage.style.filter = "blur(6px) brightness(0.55)";
     overlay.style.display = "flex";
     return; // stage keeps showing whatever was already there, now blurred —
@@ -37,9 +39,9 @@ function showSlide(slide: SlideLike): void {
   pendingSlide = null;
   overlay.style.display = "none";
   stage.style.filter = "";
-  renderSlideInto(stage, slide);
+  renderSlideInto(stage, slide, frame);
 }
 
 listen<SlideChangedPayload>("slide-changed", (event) => {
-  showSlide(event.payload.current);
+  showSlide(event.payload.current, event.payload.current_frame);
 });

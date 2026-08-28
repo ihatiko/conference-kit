@@ -1,6 +1,7 @@
 export type SlideContent =
   | { kind: "Image"; base64_png: string }
-  | { kind: "Html"; markup: string };
+  | { kind: "Html"; markup: string }
+  | { kind: "ImageFrames"; base64_pngs: string[] };
 
 export type OverlayContent =
   | { kind: "Video"; mime: string; base64_data: string }
@@ -35,6 +36,7 @@ export interface SlideChangedPayload {
   current: SlideLike;
   next: SlideLike | null;
   current_index: number;
+  current_frame: number;
   slide_count: number;
   timer: TimerSnapshot;
   deck_has_notes: boolean;
