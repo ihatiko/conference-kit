@@ -1,7 +1,6 @@
 use super::shapes::SvgFragment;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-#[allow(dead_code)]
 pub fn render_image(image_bytes: &[u8], mime: &str, x: f32, y: f32, w: f32, h: f32) -> SvgFragment {
     let b64 = STANDARD.encode(image_bytes);
     SvgFragment(format!(

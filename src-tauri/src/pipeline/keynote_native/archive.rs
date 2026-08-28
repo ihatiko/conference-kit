@@ -139,7 +139,6 @@ pub fn open(path: &Path) -> Result<Archive, PipelineError> {
 /// `Data/photo.png`), inferring a MIME type from the path's extension.
 /// Resolving an actual `TSP.DataReference` protobuf value into this path
 /// string is the orchestration layer's job, not this function's.
-#[allow(dead_code)]
 pub fn resolve_data_reference(
     path: &Path,
     package_path: &str,

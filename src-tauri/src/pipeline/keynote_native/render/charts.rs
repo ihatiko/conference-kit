@@ -2,12 +2,10 @@ use crate::pipeline::chart_render::{ChartKind, ChartSpec};
 use crate::pipeline::keynote_native::schema;
 
 /// Reads a `TSCH.ChartArchive`/`TSCH.ChartGridArchive` pair into a
-/// source-agnostic `ChartSpec`. `grid` is the archive `chart.grid` resolves
-/// to via its `TSP.Reference`; resolving that reference is the caller's job
-/// (a later task wires this into the object-graph walk), not this function's.
-// #[allow(dead_code)]: not called outside tests yet — Task 13 wires it into
-// the conversion pipeline.
-#[allow(dead_code)]
+/// source-agnostic `ChartSpec`. `grid` is simply `chart.grid` — a directly
+/// embedded message (`optional .TSCH.ChartGridArchive grid = 7`), not a
+/// `TSP.Reference` needing resolution — and is passed separately only so the
+/// borrow stays explicit.
 pub fn extract_chart_spec(chart: &schema::tsch::ChartArchive, grid: &schema::tsch::ChartGridArchive) -> ChartSpec {
     let categories = grid.row_name.clone();
 

@@ -1,9 +1,7 @@
 use crate::pipeline::keynote_native::schema;
 
-#[allow(dead_code)]
 pub struct SvgFragment(pub String);
 
-#[allow(dead_code)]
 pub fn render_shape(
     geometry: &schema::tsd::GeometryArchive,
     fill: Option<&schema::tsd::FillArchive>,
@@ -17,13 +15,20 @@ pub fn render_shape(
 
     let mut attrs = format!(r#"x="{x}" y="{y}" width="{w}" height="{h}""#);
 
-    if let Some(fill) = fill {
-        if let Some(color) = &fill.color {
+    // An omitted `fill` attribute does NOT mean "unfilled" in SVG — it means
+    // black. Keynote slides are full of unfilled shapes (text placeholders
+    // above all), so leaving it out paints a solid black box over the slide.
+    // Anything without a resolvable solid colour — no fill at all, or a
+    // gradient/image fill this renderer does not handle yet — is explicitly
+    // `none`.
+    match fill.and_then(|fill| fill.color.as_ref()) {
+        Some(color) => {
             let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
             let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
             let b = (color.b.unwrap_or(0.0) * 255.0).round() as u8;
             attrs.push_str(&format!(r#" fill="rgb({r},{g},{b})""#));
         }
+        None => attrs.push_str(r#" fill="none""#),
     }
 
     if let Some(stroke) = stroke {
@@ -91,9 +96,22 @@ mod tests {
     }
 
     #[test]
-    fn render_shape_omits_fill_attribute_when_no_fill_is_given() {
+    fn render_shape_is_explicitly_unfilled_when_no_fill_is_given() {
+        // Not merely "no fill attribute": SVG defaults an omitted fill to
+        // black, which would paint a solid box over every text placeholder.
         let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), None, None);
 
-        assert!(!fragment.0.contains("fill="));
+        assert!(fragment.0.contains(r#"fill="none""#), "got {}", fragment.0);
+    }
+
+    #[test]
+    fn render_shape_is_explicitly_unfilled_for_a_fill_with_no_solid_color() {
+        // A gradient or image fill: recognized as a fill, but with no solid
+        // colour this renderer can use — still must not fall back to black.
+        let fill = schema::tsd::FillArchive::default();
+
+        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None);
+
+        assert!(fragment.0.contains(r#"fill="none""#), "got {}", fragment.0);
     }
 }

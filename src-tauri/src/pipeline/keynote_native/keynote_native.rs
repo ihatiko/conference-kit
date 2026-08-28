@@ -512,6 +512,36 @@ mod tests {
         }
     }
 
+    /// A shape that actually paints something. Shapes carry no fill of their
+    /// own — an unfilled shape renders as `fill="none"`, i.e. invisible — so
+    /// any test asserting on pixels needs a style to point at.
+    fn filled_shape(x: f32, y: f32, w: f32, h: f32, style_id: u64) -> schema::tsd::ShapeArchive {
+        schema::tsd::ShapeArchive {
+            style: Some(schema::tsp::Reference { identifier: style_id, ..Default::default() }),
+            ..shape(x, y, w, h)
+        }
+    }
+
+    fn red_shape_style() -> schema::tsd::ShapeStyleArchive {
+        schema::tsd::ShapeStyleArchive {
+            shape_properties: Some(schema::tsd::ShapeStylePropertiesArchive {
+                fill: Some(schema::tsd::FillArchive {
+                    color: Some(schema::tsp::Color {
+                        model: schema::tsp::color::ColorModel::Rgb as i32,
+                        r: Some(1.0),
+                        g: Some(0.0),
+                        b: Some(0.0),
+                        a: Some(1.0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
     fn slide_with(drawable_ids: &[u64]) -> schema::kn::SlideArchive {
         schema::kn::SlideArchive {
             drawables: drawable_ids
@@ -544,6 +574,36 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_of_unfilled_shapes_does_not_rasterize_to_a_black_rectangle() {
+        // Keynote text placeholders are shapes with no fill. SVG defaults an
+        // omitted `fill` to black, so getting this wrong turns every such
+        // slide into a solid black card — the single most destructive way
+        // this renderer can fail while still "succeeding".
+        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10])));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 1024.0, 576.0))));
+
+        let dir = temp_dir("unfilled");
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, &stream);
+
+        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
+
+        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
+            panic!("native Keynote slides must render as ImageFrames");
+        };
+        let png = STANDARD.decode(&base64_pngs[0]).unwrap();
+        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        let centre = image.get_pixel(image.width() / 2, image.height() / 2);
+        assert_ne!(
+            centre.0,
+            [0, 0, 0, 255],
+            "an unfilled shape must not paint opaque black over the slide"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn render_keynote_native_renders_one_frame_per_build_step() {
         let slide = schema::kn::SlideArchive {
             drawables: vec![
@@ -566,9 +626,10 @@ mod tests {
         };
 
         let mut stream = envelope(1, 5, &encoded(&slide));
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 50.0, 50.0))));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(50.0, 0.0, 50.0, 50.0))));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(0.0, 0.0, 50.0, 50.0, 40))));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&filled_shape(50.0, 0.0, 50.0, 50.0, 40))));
         stream.extend(envelope(30, 8, &encoded(&build)));
+        stream.extend(envelope(40, 3015, &encoded(&red_shape_style())));
 
         let dir = temp_dir("builds");
         let key_path = dir.join("fixture.key");

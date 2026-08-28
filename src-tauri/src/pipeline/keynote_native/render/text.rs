@@ -29,7 +29,6 @@ fn style_attrs(style: Option<&schema::tswp::CharacterStylePropertiesArchive>) ->
     attrs
 }
 
-#[allow(dead_code)]
 pub fn render_text(
     text: &str,
     char_style: Option<&schema::tswp::CharacterStylePropertiesArchive>,
@@ -41,7 +40,6 @@ pub fn render_text(
     SvgFragment(format!(r#"<text x="{x}" y="{y}"{attrs}>{}</text>"#, escape_xml(text)))
 }
 
-#[allow(dead_code)]
 pub struct StyledRun<'a> {
     pub text: &'a str,
     pub style_ref: Option<u64>,
@@ -55,7 +53,6 @@ pub struct StyledRun<'a> {
 /// таблицу "UTF-16 offset -> байтовый offset" один раз и режем по ней, иначе
 /// многобайтовые (не-ASCII) символы дадут неверную границу или панику на
 /// не-char-boundary индексе.
-#[allow(dead_code)]
 pub fn split_into_runs<'a>(text: &'a str, table: &schema::tswp::ObjectAttributeTable) -> Vec<StyledRun<'a>> {
     if table.entries.is_empty() {
         return vec![StyledRun { text, style_ref: None }];
@@ -95,7 +92,6 @@ pub fn split_into_runs<'a>(text: &'a str, table: &schema::tswp::ObjectAttributeT
 /// `<tspan>` внутри одного `<text>`, каждый со своим стилем — так несколько
 /// разноформатированных run'ов остаются одной строкой текста, а не
 /// независимо позиционированными элементами.
-#[allow(dead_code)]
 pub fn render_text_runs(
     runs: &[StyledRun],
     resolve_style: impl Fn(u64) -> Option<schema::tswp::CharacterStylePropertiesArchive>,

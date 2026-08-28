@@ -54,7 +54,6 @@ fn resolve_build_drawable(archive: &Archive, build_ref: u64) -> Option<u64> {
 /// `BuildChunk`s that share an `index` (multiple shapes animating in on the
 /// same build step) are folded into a single frame for that step, not one
 /// frame each.
-#[allow(dead_code)] // not wired into the conversion pipeline yet (Task 13)
 pub fn frames(archive: &Archive, node: &SlideNode) -> Vec<HashSet<u64>> {
     if node.build_chunks.is_empty() {
         return vec![node.drawable_refs.iter().copied().collect()];
