@@ -183,6 +183,31 @@ mod split_tests {
         assert_eq!(runs[0].text, "простой текст");
         assert_eq!(runs[0].style_ref, None);
     }
+
+    #[test]
+    fn split_into_runs_cuts_cleanly_right_after_an_astral_plane_character() {
+        // "😀" is 1 Rust char, 4 UTF-8 bytes, but 2 UTF-16 code units — the
+        // boundary at UTF-16 offset 5 falls right after it ("Hi " = 3 units + emoji = 2).
+        let text = "Hi 😀 there";
+        let runs = split_into_runs(text, &table(&[(0, 1), (5, 2)]));
+
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "Hi 😀");
+        assert_eq!(runs[1].text, " there");
+    }
+
+    #[test]
+    fn split_into_runs_snaps_a_boundary_inside_a_surrogate_pair_to_the_preceding_char() {
+        // UTF-16 offset 4 lands on the low surrogate of "😀" (which spans
+        // offsets 3..5) — must not panic and must snap to the char boundary
+        // at offset 3, not slice mid-character.
+        let text = "Hi 😀 there";
+        let runs = split_into_runs(text, &table(&[(0, 1), (4, 2)]));
+
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].text, "Hi ");
+        assert_eq!(runs[1].text, "😀 there");
+    }
 }
 
 #[cfg(test)]
