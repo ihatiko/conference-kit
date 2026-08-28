@@ -1,10 +1,12 @@
 use super::shapes::SvgFragment;
 
+#[allow(dead_code)]
 pub struct Cell {
     pub text: String,
     pub fill_rgb: Option<(u8, u8, u8)>,
 }
 
+#[allow(dead_code)]
 pub fn render_table(rows: &[Vec<Cell>], x: f32, y: f32, col_widths: &[f32], row_height: f32) -> SvgFragment {
     let mut svg = String::new();
     let mut row_y = y;
