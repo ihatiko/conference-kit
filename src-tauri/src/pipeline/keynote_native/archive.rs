@@ -180,6 +180,27 @@ mod tests {
         assert!(unsnap(&framed).is_err());
     }
 
+    #[test]
+    fn unsnap_rejects_a_frame_header_truncated_before_4_bytes() {
+        // Type byte plus two of the three length bytes: no panic on the
+        // out-of-bounds header read, just a structural error.
+        let framed = vec![0x00, 0x01, 0x00];
+
+        assert!(unsnap(&framed).is_err());
+    }
+
+    #[test]
+    fn unsnap_rejects_a_frame_whose_declared_length_exceeds_remaining_bytes() {
+        let mut framed = snappy_frame(b"whatever");
+        // Claim more compressed bytes follow than actually do, without
+        // touching the type byte.
+        framed[1] = 0xff;
+        framed[2] = 0xff;
+        framed[3] = 0xff;
+
+        assert!(unsnap(&framed).is_err());
+    }
+
     /// Encodes one `TSP.ArchiveInfo` envelope followed by the raw payload
     /// bytes its `message_infos` declares, i.e. one back-to-back record in
     /// the decompressed `.iwa` stream that `parse_messages` walks.
@@ -239,6 +260,16 @@ mod tests {
         let mut stream = Vec::new();
         prost::encode_length_delimiter(100, &mut stream).unwrap();
         stream.extend_from_slice(b"short");
+
+        assert!(parse_messages(&stream).is_err());
+    }
+
+    #[test]
+    fn parse_messages_rejects_a_message_payload_longer_than_the_remaining_bytes() {
+        // Envelope decodes fine and declares a 5-byte payload, but only 2
+        // bytes actually follow it.
+        let mut stream = archive_info_envelope(1, 100, b"hello");
+        stream.truncate(stream.len() - 3);
 
         assert!(parse_messages(&stream).is_err());
     }
