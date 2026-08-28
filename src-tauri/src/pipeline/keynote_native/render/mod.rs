@@ -1,3 +1,4 @@
+pub mod charts;
 pub mod images;
 pub mod shapes;
 pub mod tables;
