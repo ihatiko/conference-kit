@@ -135,6 +135,38 @@ pub fn open(path: &Path) -> Result<Archive, PipelineError> {
     Ok(Archive { messages })
 }
 
+/// Reads one entry out of a `.key` zip by its package-relative path (e.g.
+/// `Data/photo.png`), inferring a MIME type from the path's extension.
+/// Resolving an actual `TSP.DataReference` protobuf value into this path
+/// string is the orchestration layer's job, not this function's.
+#[allow(dead_code)]
+pub fn resolve_data_reference(
+    path: &Path,
+    package_path: &str,
+) -> Result<(Vec<u8>, String), PipelineError> {
+    let file = std::fs::File::open(path)?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| {
+        PipelineError::KeynoteSchemaUnrecognized(format!("not a valid .key zip: {e}"))
+    })?;
+    let mut entry = zip.by_name(package_path).map_err(|e| {
+        PipelineError::KeynoteSchemaUnrecognized(format!(
+            "data reference '{package_path}' not found: {e}"
+        ))
+    })?;
+    let mut bytes = Vec::new();
+    std::io::copy(&mut entry, &mut bytes)?;
+    let mime = match Path::new(package_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+    {
+        Some(ext) if ext == "png" => "image/png",
+        Some(ext) if ext == "jpg" || ext == "jpeg" => "image/jpeg",
+        _ => "application/octet-stream",
+    };
+    Ok((bytes, mime.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +402,76 @@ mod tests {
         std::fs::write(&key_path, b"definitely not a zip file").unwrap();
 
         let err = open(&key_path).unwrap_err();
+
+        assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_data_reference_reads_bytes_and_infers_mime_from_extension() {
+        let dir = std::env::temp_dir().join(format!(
+            "presenter-kit-keynote-native-data-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("fixture.key");
+        let file = std::fs::File::create(&key_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("Data/photo.png", zip::write::FileOptions::<()>::default())
+            .unwrap();
+        use std::io::Write;
+        zip.write_all(b"fake-png-bytes").unwrap();
+        zip.finish().unwrap();
+
+        let (bytes, mime) = resolve_data_reference(&key_path, "Data/photo.png").unwrap();
+
+        assert_eq!(bytes, b"fake-png-bytes");
+        assert_eq!(mime, "image/png");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_data_reference_infers_mime_case_insensitively() {
+        let dir = std::env::temp_dir().join(format!(
+            "presenter-kit-keynote-native-data-case-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("fixture.key");
+        let file = std::fs::File::create(&key_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("Data/PHOTO.PNG", zip::write::FileOptions::<()>::default())
+            .unwrap();
+        use std::io::Write;
+        zip.write_all(b"fake-png-bytes").unwrap();
+        zip.finish().unwrap();
+
+        let (_, mime) = resolve_data_reference(&key_path, "Data/PHOTO.PNG").unwrap();
+
+        assert_eq!(mime, "image/png");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn resolve_data_reference_returns_keynote_schema_unrecognized_when_path_is_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "presenter-kit-keynote-native-data-missing-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key_path = dir.join("fixture.key");
+        let file = std::fs::File::create(&key_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("Data/photo.png", zip::write::FileOptions::<()>::default())
+            .unwrap();
+        use std::io::Write;
+        zip.write_all(b"fake-png-bytes").unwrap();
+        zip.finish().unwrap();
+
+        let err = resolve_data_reference(&key_path, "Data/missing.png").unwrap_err();
 
         assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
 
