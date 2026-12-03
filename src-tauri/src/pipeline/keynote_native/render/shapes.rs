@@ -82,28 +82,26 @@ pub fn render_shape(
 }
 
 /// The opening of the SVG element tracing a shape's outline in its frame:
-/// its bezier path (points given in the path's natural size, scaled to the
-/// frame), a rounded rectangle, or — with no outline, or a kind this
-/// renderer does not draw — the frame itself.
-/// shortcut: point shapes (arrows, star, plus), polygons, chevrons,
-/// callouts and editable paths draw as the frame — add them when a deck
-/// shows one.
+/// a `<rect>` for a rounded rectangle (or no outline at all), otherwise a
+/// `<path>` built in the source's natural size and scaled to the frame.
 fn outline(path: Option<&schema::tsd::PathSourceArchive>, x: f32, y: f32, w: f32, h: f32) -> String {
     let rect = |radius: f32| {
         let corners = if radius > 0.0 { format!(r#" rx="{radius}" ry="{radius}""#) } else { String::new() };
         format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}"{corners}"#)
     };
     let Some(path) = path else { return rect(0.0) };
+    let frame = schema::tsp::Size { width: w, height: h };
+    let polygon = |points: Vec<(f32, f32)>| -> Vec<(&str, Vec<(f32, f32)>)> {
+        let lines = points.into_iter().enumerate().map(|(i, p)| (if i == 0 { "M" } else { "L" }, vec![p]));
+        lines.chain([("Z", vec![])]).collect()
+    };
     let bezier = path
         .bezier_path_source
         .as_ref()
         .or(path.connection_line_path_source.as_ref().map(|c| &c.super_));
-    if let Some((bezier, elements)) = bezier.and_then(|b| Some((b, &b.path.as_ref()?.elements))) {
-        let natural = bezier.natural_size.unwrap_or(schema::tsp::Size { width: w, height: h });
-        let scale = |frame: f32, natural: f32| if natural > 0.0 { frame / natural } else { 1.0 };
-        let (sx, sy) = (scale(w, natural.width), scale(h, natural.height));
+    let (natural, segments) = if let Some((bezier, elements)) = bezier.and_then(|b| Some((b, &b.path.as_ref()?.elements))) {
         use schema::tsp::path::ElementType;
-        let d: Vec<String> = elements
+        let segments = elements
             .iter()
             .map(|element| {
                 let command = match ElementType::try_from(element.r#type) {
@@ -113,20 +111,185 @@ fn outline(path: Option<&schema::tsd::PathSourceArchive>, x: f32, y: f32, w: f32
                     Ok(ElementType::CurveTo) => "C",
                     _ => "Z",
                 };
-                let points: Vec<String> =
-                    element.points.iter().map(|p| format!("{} {}", x + p.x * sx, y + p.y * sy)).collect();
-                format!("{command}{}", points.join(" "))
+                (command, element.points.iter().map(|p| (p.x, p.y)).collect())
             })
             .collect();
-        return format!(r#"<path d="{}""#, d.join(" "));
-    }
-    let rounded = schema::tsd::scalar_path_source_archive::ScalarPathSourceType::KTsdRoundedRectangle as i32;
-    match &path.scalar_path_source {
-        Some(scalar) if scalar.r#type.unwrap_or(rounded) == rounded => {
-            rect(scalar.scalar.unwrap_or(0.0).min(w / 2.0).min(h / 2.0).max(0.0))
+        (bezier.natural_size.unwrap_or(frame), segments)
+    } else if let Some(point) = &path.point_path_source {
+        let natural = point.natural_size.unwrap_or(frame);
+        (natural, polygon(point_shape(point, natural.width, natural.height)))
+    } else if let Some(scalar) = &path.scalar_path_source {
+        use schema::tsd::scalar_path_source_archive::ScalarPathSourceType as Kind;
+        let natural = scalar.natural_size.unwrap_or(frame);
+        let (nw, nh, value) = (natural.width, natural.height, scalar.scalar.unwrap_or(0.0));
+        match Kind::try_from(scalar.r#type.unwrap_or(0)) {
+            Ok(Kind::KTsdRegularPolygon) => (natural, polygon(ring(value, None, nw, nh))),
+            Ok(Kind::KTsdChevron) => {
+                // measured in Keynote: the notch and the point are `scalar` heights deep
+                let depth = (value * nh).min(nw);
+                (natural, polygon(vec![(0.0, 0.0), (nw - depth, 0.0), (nw, nh / 2.0), (nw - depth, nh), (0.0, nh), (depth, nh / 2.0)]))
+            }
+            Ok(Kind::KTsdRoundedRectangle) => return rect(value.min(w / 2.0).min(h / 2.0).max(0.0)),
+            Err(_) => return rect(0.0),
         }
-        _ => rect(0.0),
+    } else if let Some(callout) = &path.callout_path_source {
+        let natural = callout.natural_size.unwrap_or(frame);
+        (natural, polygon(callout_outline(callout, natural.width, natural.height)))
+    } else if let Some(editable) = &path.editable_bezier_path_source {
+        let point = |p: &schema::tsp::Point| (p.x, p.y);
+        let segments = editable
+            .subpaths
+            .iter()
+            .filter(|subpath| !subpath.nodes.is_empty())
+            .flat_map(|subpath| {
+                let nodes = &subpath.nodes;
+                let curves = if subpath.closed { nodes.len() } else { nodes.len() - 1 };
+                let curve = move |i: usize| {
+                    let (from, to) = (&nodes[i], &nodes[(i + 1) % nodes.len()]);
+                    ("C", vec![point(&from.out_control_point), point(&to.in_control_point), point(&to.node_point)])
+                };
+                let close = subpath.closed.then_some(("Z", vec![]));
+                std::iter::once(("M", vec![point(&nodes[0].node_point)])).chain((0..curves).map(curve)).chain(close)
+            })
+            .collect();
+        (editable.natural_size.unwrap_or(frame), segments)
+    } else {
+        return rect(0.0);
+    };
+    let (sx, sy) = (scale(w, natural.width), scale(h, natural.height));
+    let d: Vec<String> = segments
+        .iter()
+        .map(|(command, points)| {
+            let points: Vec<String> = points.iter().map(|(px, py)| format!("{} {}", x + px * sx, y + py * sy)).collect();
+            format!("{command}{}", points.join(" "))
+        })
+        .collect();
+    format!(r#"<path d="{}""#, d.join(" "))
+}
+
+/// How much a length in a natural size stretches to the frame; a zero
+/// natural side keeps its scale.
+fn scale(frame: f32, natural: f32) -> f32 {
+    if natural > 0.0 { frame / natural } else { 1.0 }
+}
+
+/// The corners of an arrow, star or plus in its natural size `w`×`h`.
+/// Arrows: `point.x` is the head's length, `point.y` the stem's top edge as
+/// a share of the height; the head spans the full height. Star: `point.x`
+/// rays, `point.y` the inner radius as a share of the outer. Plus (inferred
+/// from Keynote's output, not documented): `point.x` is the vertical bar's
+/// width, `point.y` the horizontal bar's height, both centred.
+fn point_shape(source: &schema::tsd::PointPathSourceArchive, w: f32, h: f32) -> Vec<(f32, f32)> {
+    use schema::tsd::point_path_source_archive::PointPathSourceType as Kind;
+    let (px, py) = source.point.map_or((0.0, 0.0), |p| (p.x, p.y));
+    let (top, bottom, head) = (py * h, (1.0 - py) * h, w - px);
+    match Kind::try_from(source.r#type.unwrap_or(0)) {
+        Ok(Kind::KTsdStar) => ring(px, Some(py), w, h),
+        Ok(Kind::KTsdPlus) => {
+            let (a, b) = ((w - px) / 2.0, (h - py) / 2.0);
+            let (c, d) = (w - a, h - b);
+            vec![(a, 0.0), (c, 0.0), (c, b), (w, b), (w, d), (c, d), (c, h), (a, h), (a, d), (0.0, d), (0.0, b), (a, b)]
+        }
+        Ok(Kind::KTsdDoubleArrow) => vec![
+            (0.0, h / 2.0),
+            (px, 0.0),
+            (px, top),
+            (head, top),
+            (head, 0.0),
+            (w, h / 2.0),
+            (head, h),
+            (head, bottom),
+            (px, bottom),
+            (px, h),
+        ],
+        kind => {
+            let right = [(0.0, top), (head, top), (head, 0.0), (w, h / 2.0), (head, h), (head, bottom), (0.0, bottom)];
+            let mirror = kind == Ok(Kind::KTsdLeftSingleArrow);
+            right.into_iter().map(|(x, y)| if mirror { (w - x, y) } else { (x, y) }).collect()
+        }
     }
+}
+
+/// `count` corners on the ellipse inscribed in `w`×`h`, the first straight
+/// up — a regular polygon, or, with every other corner pulled in to
+/// `inner` of the radius, a star. As in Keynote, the shape does not stretch
+/// to fill the frame: a pentagon's base sits above the frame's bottom.
+fn ring(count: f32, inner: Option<f32>, w: f32, h: f32) -> Vec<(f32, f32)> {
+    // a corrupt count must not allocate without bound
+    let corners = count.round().clamp(3.0, 100.0) as usize;
+    let steps = if inner.is_some() { corners * 2 } else { corners };
+    (0..steps)
+        .map(|k| {
+            let radius = if k % 2 == 1 { inner.unwrap_or(1.0) } else { 1.0 };
+            let angle = k as f32 * std::f32::consts::TAU / steps as f32;
+            (w / 2.0 * (1.0 + radius * angle.sin()), h / 2.0 * (1.0 - radius * angle.cos()))
+        })
+        .collect()
+}
+
+/// A callout's outline in its natural size `w`×`h`, clockwise: a rounded
+/// rectangle (each corner flattened to 8 segments) with the stretch under
+/// the tail swapped for the tail's tip. Measured in Keynote: the tail's
+/// axis runs from the frame's centre (`center_tail`), or else from the
+/// nearest point of the rectangle shrunk by the radius; its base is
+/// `tail_size` either side of the axis where the axis leaves the outline.
+fn callout_outline(callout: &schema::tsd::CalloutPathSourceArchive, w: f32, h: f32) -> Vec<(f32, f32)> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let r = callout.corner_radius.unwrap_or(0.0).min(w.min(h) / 2.0).max(0.0);
+    let steps = if r > 0.0 { 8 } else { 0 };
+    let corners = [(w - r, r, -FRAC_PI_2), (w - r, h - r, 0.0), (r, h - r, FRAC_PI_2), (r, r, PI)];
+    let ring: Vec<(f32, f32)> = corners
+        .into_iter()
+        .flat_map(|(cx, cy, from)| {
+            (0..=steps).map(move |i| {
+                let angle = from + i as f32 * FRAC_PI_2 / 8.0;
+                (cx + r * angle.cos(), cy + r * angle.sin())
+            })
+        })
+        .collect();
+    let tip = callout.tail_position.map_or((w / 2.0, h / 2.0), |p| (p.x, p.y));
+    let nearest = (tip.0.max(r).min(w - r), tip.1.max(r).min(h - r));
+    if (tip.0 - nearest.0).hypot(tip.1 - nearest.1) <= r {
+        return ring; // the tip is inside: no tail
+    }
+    let anchor = if callout.center_tail == Some(true) { (w / 2.0, h / 2.0) } else { nearest };
+    // Where the ray from the tip through `to` first crosses the ring: the
+    // edge it crosses, how far along that edge, and the point.
+    let hit = |to: (f32, f32)| {
+        let (dx, dy) = (to.0 - tip.0, to.1 - tip.1);
+        (0..ring.len())
+            .filter_map(|k| {
+                let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                let (ex, ey, fx, fy) = (b.0 - a.0, b.1 - a.1, a.0 - tip.0, a.1 - tip.1);
+                let det = dx * ey - dy * ex;
+                let (t, u) = ((fx * ey - fy * ex) / det, (fx * dy - fy * dx) / det);
+                (det != 0.0 && t > 0.0 && (0.0..=1.0).contains(&u)).then_some((t, k, u))
+            })
+            .min_by(|p, q| p.0.total_cmp(&q.0))
+            .map(|(t, k, u)| (k, u, (tip.0 + t * dx, tip.1 + t * dy)))
+    };
+    let Some(axis) = hit(anchor) else { return ring };
+    let (ax, ay) = (anchor.0 - tip.0, anchor.1 - tip.1);
+    let across = callout.tail_size.unwrap_or(0.0) / ax.hypot(ay);
+    let (nx, ny, base) = (-ay * across, ax * across, axis.2);
+    let (Some(one), Some(other)) = (hit((base.0 + nx, base.1 + ny)), hit((base.0 - nx, base.1 - ny))) else {
+        return ring;
+    };
+    // Walk the ring from one side of the tail round to the other, skipping
+    // the stretch between them that holds the axis.
+    let n = ring.len();
+    let ahead = |from: (usize, f32, (f32, f32)), to: (usize, f32, (f32, f32))| {
+        (to.0 as f32 + to.1 - from.0 as f32 - from.1).rem_euclid(n as f32)
+    };
+    let (from, to) = if ahead(one, axis) < ahead(one, other) { (other, one) } else { (one, other) };
+    let mut passed = (to.0 + n - from.0) % n;
+    if passed == 0 && to.1 <= from.1 {
+        passed = n;
+    }
+    let mut outline = vec![from.2];
+    outline.extend((1..=passed).map(|j| ring[(from.0 + j) % n]));
+    outline.extend([to.2, tip]);
+    outline
 }
 
 /// A patterned stroke's dashes (pattern lengths are in stroke widths) and
@@ -153,33 +316,60 @@ fn dash_attrs(stroke: &schema::tsd::StrokeArchive, width: f32) -> String {
     attrs
 }
 
-/// A gradient as an SVG paint server spanning the box, and the `fill`
-/// attributes that use it. Linear: along `gradientangle` (radians,
+/// A gradient as an SVG paint server, and the `fill` attributes that use
+/// it. With an angle (Keynote then ignores `transformgradient` — measured)
+/// it spans the box. Linear: along `gradientangle` (radians,
 /// counter-clockwise, y up), ends where the box projects onto that line.
-/// Radial: from the box centre out to its corners.
-/// shortcut: stop `inflection` and `transformgradient` are not read — add
-/// them when a deck's gradient visibly differs.
+/// Radial: from the box centre out to its corners. Without an angle,
+/// `transformgradient`'s `start` and `end` (in `baseNaturalSize`, scaled to
+/// the box) are a linear gradient's ends, or a radial one's centre and a
+/// point on its rim. A stop's `inflection` is where, between it and the
+/// next stop, their colours mix half and half — an extra stop.
 fn gradient_paint(gradient: &schema::tsd::GradientArchive, x: f32, y: f32, w: f32, h: f32) -> (String, String) {
     static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
     let id = format!("g{}", NEXT_ID.fetch_add(1, Ordering::Relaxed));
-    let stops: String = gradient
-        .stops
-        .iter()
-        .map(|stop| {
-            let color = stop.color.as_ref().map_or_else(|| "rgb(0,0,0)".into(), css_color);
-            format!(r#"<stop offset="{}" stop-color="{color}"/>"#, stop.fraction.unwrap_or(0.0))
-        })
-        .collect();
+    let black = schema::tsp::Color::default();
+    let mut stops = String::new();
+    for (i, stop) in gradient.stops.iter().enumerate() {
+        let color = stop.color.as_ref().unwrap_or(&black);
+        let fraction = stop.fraction.unwrap_or(0.0);
+        stops.push_str(&format!(r#"<stop offset="{fraction}" stop-color="{}"/>"#, css_color(color)));
+        if let (Some(next), Some(inflection)) = (gradient.stops.get(i + 1), stop.inflection.filter(|f| *f != 0.5)) {
+            let other = next.color.as_ref().unwrap_or(&black);
+            let half = |a: Option<f32>, b: Option<f32>, unset: f32| Some((a.unwrap_or(unset) + b.unwrap_or(unset)) / 2.0);
+            let mid = schema::tsp::Color {
+                r: half(color.r, other.r, 0.0),
+                g: half(color.g, other.g, 0.0),
+                b: half(color.b, other.b, 0.0),
+                a: half(color.a, other.a, 1.0),
+                ..Default::default()
+            };
+            let at = fraction + inflection * (next.fraction.unwrap_or(0.0) - fraction);
+            stops.push_str(&format!(r#"<stop offset="{at}" stop-color="{}"/>"#, css_color(&mid)));
+        }
+    }
+    let ends = gradient.transformgradient.as_ref().filter(|_| gradient.anglegradient.is_none()).map(|t| {
+        let base = t.base_natural_size.unwrap_or(schema::tsp::Size { width: w, height: h });
+        let at = |p: Option<schema::tsp::Point>| {
+            let p = p.unwrap_or_default();
+            (x + p.x * scale(w, base.width), y + p.y * scale(h, base.height))
+        };
+        (at(t.start), at(t.end))
+    });
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let radial = schema::tsd::gradient_archive::GradientType::Radial as i32;
     let definition = if gradient.r#type == Some(radial) {
-        let r = w.hypot(h) / 2.0;
+        let ((cx, cy), r) = ends.map_or(((cx, cy), w.hypot(h) / 2.0), |(start, end)| {
+            (start, (end.0 - start.0).hypot(end.1 - start.1))
+        });
         format!(r#"<defs><radialGradient id="{id}" gradientUnits="userSpaceOnUse" cx="{cx}" cy="{cy}" r="{r}">{stops}</radialGradient></defs>"#)
     } else {
-        let angle = gradient.anglegradient.as_ref().and_then(|a| a.gradientangle).unwrap_or(0.0);
-        let (dx, dy) = (angle.cos(), -angle.sin());
-        let reach = (w * dx.abs() + h * dy.abs()) / 2.0;
-        let (x1, y1, x2, y2) = (cx - reach * dx, cy - reach * dy, cx + reach * dx, cy + reach * dy);
+        let ((x1, y1), (x2, y2)) = ends.unwrap_or_else(|| {
+            let angle = gradient.anglegradient.as_ref().and_then(|a| a.gradientangle).unwrap_or(0.0);
+            let (dx, dy) = (angle.cos(), -angle.sin());
+            let reach = (w * dx.abs() + h * dy.abs()) / 2.0;
+            ((cx - reach * dx, cy - reach * dy), (cx + reach * dx, cy + reach * dy))
+        });
         format!(r#"<defs><linearGradient id="{id}" gradientUnits="userSpaceOnUse" x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}">{stops}</linearGradient></defs>"#)
     };
     let mut paint = format!(r#" fill="url(#{id})""#);
@@ -265,6 +455,261 @@ mod tests {
         let svg = render_shape(&geometry(0.0, 0.0, 100.0, 40.0, 0.0), Some(&rounded), None, None, None).0;
 
         assert!(svg.contains(r#"rx="20" ry="20""#), "{svg}");
+    }
+
+    /// The `d` of a shape's outline in a frame at the origin.
+    fn outline_d(source: schema::tsd::PathSourceArchive, w: f32, h: f32) -> String {
+        let svg = render_shape(&geometry(0.0, 0.0, w, h, 0.0), Some(&source), None, None, None).0;
+        let at = svg.find(r#"d=""#).expect(&svg) + 3;
+        svg[at..at + svg[at..].find('"').unwrap()].to_string()
+    }
+
+    /// The points of a `d` made only of `M`/`L`/`Z`.
+    fn polygon_points(d: &str) -> Vec<(f32, f32)> {
+        let numbers: Vec<f32> = d.split(|c: char| c == ' ' || c.is_ascii_alphabetic()).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap()).collect();
+        numbers.chunks(2).map(|p| (p[0], p[1])).collect()
+    }
+
+    fn close(a: (f32, f32), b: (f32, f32)) -> bool {
+        (a.0 - b.0).abs() < 1e-2 && (a.1 - b.1).abs() < 1e-2
+    }
+
+    fn size(width: f32, height: f32) -> Option<schema::tsp::Size> {
+        Some(schema::tsp::Size { width, height })
+    }
+
+    fn point_source(kind: schema::tsd::point_path_source_archive::PointPathSourceType, x: f32, y: f32) -> schema::tsd::PathSourceArchive {
+        schema::tsd::PathSourceArchive {
+            point_path_source: Some(schema::tsd::PointPathSourceArchive {
+                r#type: Some(kind as i32),
+                point: Some(schema::tsp::Point { x, y }),
+                natural_size: size(200.0, 120.0),
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn scalar_source(kind: schema::tsd::scalar_path_source_archive::ScalarPathSourceType, scalar: f32, natural: (f32, f32)) -> schema::tsd::PathSourceArchive {
+        schema::tsd::PathSourceArchive {
+            scalar_path_source: Some(schema::tsd::ScalarPathSourceArchive {
+                r#type: Some(kind as i32),
+                scalar: Some(scalar),
+                natural_size: size(natural.0, natural.1),
+            }),
+            ..Default::default()
+        }
+    }
+
+    use schema::tsd::point_path_source_archive::PointPathSourceType as PointKind;
+    use schema::tsd::scalar_path_source_archive::ScalarPathSourceType as ScalarKind;
+
+    #[test]
+    fn render_shape_draws_a_right_arrow_with_its_head_length_and_stem_edge() {
+        let d = outline_d(point_source(PointKind::KTsdRightSingleArrow, 40.0, 0.25), 200.0, 120.0);
+
+        assert_eq!(d, "M0 30 L160 30 L160 0 L200 60 L160 120 L160 90 L0 90 Z");
+    }
+
+    #[test]
+    fn render_shape_draws_a_left_arrow_as_the_right_one_mirrored() {
+        let d = outline_d(point_source(PointKind::KTsdLeftSingleArrow, 40.0, 0.25), 200.0, 120.0);
+
+        assert_eq!(d, "M200 30 L40 30 L40 0 L0 60 L40 120 L40 90 L200 90 Z");
+    }
+
+    #[test]
+    fn render_shape_draws_a_double_arrow_with_a_head_at_each_end() {
+        let d = outline_d(point_source(PointKind::KTsdDoubleArrow, 40.0, 0.25), 200.0, 120.0);
+
+        assert_eq!(d, "M0 60 L40 0 L40 30 L160 30 L160 0 L200 60 L160 120 L160 90 L40 90 L40 120 Z");
+    }
+
+    #[test]
+    fn render_shape_draws_a_star_on_the_inscribed_ellipse_without_filling_the_frame() {
+        let points = polygon_points(&outline_d(point_source(PointKind::KTsdStar, 5.0, 0.4), 200.0, 120.0));
+
+        assert_eq!(points.len(), 10, "{points:?}");
+        assert!(close(points[0], (100.0, 0.0)), "first ray straight up: {points:?}");
+        assert!(close(points[5], (100.0, 84.0)), "inner corner at 0.4 of the radius: {points:?}");
+        // the lower rays stop short of the frame's bottom, as in Keynote
+        let lowest = points.iter().map(|p| p.1).fold(0.0, f32::max);
+        assert!((lowest - 108.541).abs() < 1e-2, "{points:?}");
+    }
+
+    #[test]
+    fn render_shape_draws_a_plus_with_bars_of_the_given_width_and_height() {
+        let d = outline_d(point_source(PointKind::KTsdPlus, 60.0, 20.0), 200.0, 120.0);
+
+        assert_eq!(d, "M70 0 L130 0 L130 50 L200 50 L200 70 L130 70 L130 120 L70 120 L70 70 L0 70 L0 50 L70 50 Z");
+    }
+
+    #[test]
+    fn render_shape_draws_a_regular_polygon_with_scalar_sides() {
+        let points = polygon_points(&outline_d(scalar_source(ScalarKind::KTsdRegularPolygon, 4.0, (100.0, 100.0)), 100.0, 100.0));
+
+        let diamond = [(50.0, 0.0), (100.0, 50.0), (50.0, 100.0), (0.0, 50.0)];
+        assert!(points.len() == 4 && points.iter().zip(diamond).all(|(p, q)| close(*p, q)), "{points:?}");
+    }
+
+    #[test]
+    fn render_shape_draws_a_chevron_scalar_heights_deep_scaled_to_the_frame() {
+        // natural 100×60, depth 0.25 × 60 = 15, doubled into a 200×120 frame
+        let d = outline_d(scalar_source(ScalarKind::KTsdChevron, 0.25, (100.0, 60.0)), 200.0, 120.0);
+
+        assert_eq!(d, "M0 0 L170 0 L200 60 L170 120 L0 120 L30 60 Z");
+    }
+
+    fn callout(tip: (f32, f32), radius: f32, center_tail: bool) -> schema::tsd::PathSourceArchive {
+        schema::tsd::PathSourceArchive {
+            callout_path_source: Some(schema::tsd::CalloutPathSourceArchive {
+                natural_size: size(200.0, 120.0),
+                tail_position: Some(schema::tsp::Point { x: tip.0, y: tip.1 }),
+                tail_size: Some(10.0),
+                corner_radius: Some(radius),
+                center_tail: Some(center_tail),
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn render_shape_splices_a_callout_tail_into_its_outline() {
+        let d = outline_d(callout((100.0, 200.0), 0.0, false), 200.0, 120.0);
+
+        // the bottom edge gives way to the tail, ±10 about the axis
+        assert_eq!(d, "M90 120 L0 120 L0 0 L200 0 L200 120 L110 120 L100 200 Z");
+    }
+
+    #[test]
+    fn render_shape_runs_a_centred_callout_tail_from_the_frame_centre() {
+        let base = |center_tail| {
+            let points = polygon_points(&outline_d(callout((150.0, 200.0), 0.0, center_tail), 200.0, 120.0));
+            let n = points.len();
+            assert!(close(points[n - 1], (150.0, 200.0)), "{points:?}");
+            (points[n - 2], points[0])
+        };
+
+        // off the nearest edge: straight up from the tip
+        let (a, b) = base(false);
+        assert!(close(a, (160.0, 120.0)) && close(b, (140.0, 120.0)), "{a:?} {b:?}");
+        // from the centre: its axis meets the edge at x ≈ 121.4, the sides
+        // ±10 across the axis there
+        let (a, b) = base(true);
+        assert!(close(a, (131.619, 120.0)) && close(b, (110.344, 120.0)), "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn render_shape_draws_a_callout_with_its_tip_inside_as_a_rounded_rectangle() {
+        let points = polygon_points(&outline_d(callout((100.0, 60.0), 10.0, false), 200.0, 120.0));
+
+        assert_eq!(points.len(), 36, "four corners of 9 points: {points:?}");
+        assert!(close(points[0], (190.0, 0.0)) && close(points[8], (200.0, 10.0)), "{points:?}");
+    }
+
+    #[test]
+    fn render_shape_traces_an_editable_path_node_to_node() {
+        use schema::tsd::editable_bezier_path_source_archive::{Node, Subpath};
+        let node = |at: (f32, f32), inward: (f32, f32), outward: (f32, f32)| Node {
+            in_control_point: schema::tsp::Point { x: inward.0, y: inward.1 },
+            node_point: schema::tsp::Point { x: at.0, y: at.1 },
+            out_control_point: schema::tsp::Point { x: outward.0, y: outward.1 },
+            r#type: 1,
+        };
+        let sharp = |at| node(at, at, at);
+        let source = schema::tsd::PathSourceArchive {
+            editable_bezier_path_source: Some(schema::tsd::EditableBezierPathSourceArchive {
+                subpaths: vec![
+                    Subpath { nodes: vec![sharp((0.0, 0.0)), node((100.0, 0.0), (100.0, 0.0), (100.0, 50.0)), sharp((50.0, 100.0))], closed: true },
+                    Subpath { nodes: vec![sharp((0.0, 90.0)), sharp((10.0, 90.0))], closed: false },
+                ],
+                natural_size: size(100.0, 100.0),
+            }),
+            ..Default::default()
+        };
+
+        let d = outline_d(source, 100.0, 100.0);
+
+        assert_eq!(
+            d,
+            "M0 0 C0 0 100 0 100 0 C100 50 50 100 50 100 C50 100 0 0 0 0 Z M0 90 C0 90 10 90 10 90"
+        );
+    }
+
+    fn gradient_fill(gradient: schema::tsd::GradientArchive) -> schema::tsd::FillArchive {
+        schema::tsd::FillArchive { gradient: Some(gradient), ..Default::default() }
+    }
+
+    fn gradient_stop(fraction: f32, r: f32, b: f32, inflection: Option<f32>) -> schema::tsd::gradient_archive::GradientStop {
+        schema::tsd::gradient_archive::GradientStop {
+            color: Some(schema::tsp::Color { r: Some(r), g: Some(0.0), b: Some(b), ..Default::default() }),
+            fraction: Some(fraction),
+            inflection,
+        }
+    }
+
+    fn transform(start: (f32, f32), end: (f32, f32), base: (f32, f32)) -> Option<schema::tsd::TransformGradientArchive> {
+        Some(schema::tsd::TransformGradientArchive {
+            start: Some(schema::tsp::Point { x: start.0, y: start.1 }),
+            end: Some(schema::tsp::Point { x: end.0, y: end.1 }),
+            base_natural_size: size(base.0, base.1),
+        })
+    }
+
+    #[test]
+    fn render_shape_adds_a_half_and_half_stop_at_an_inflection() {
+        let fill = gradient_fill(schema::tsd::GradientArchive {
+            stops: vec![gradient_stop(0.0, 1.0, 0.0, Some(0.25)), gradient_stop(1.0, 0.0, 1.0, Some(0.5))],
+            ..Default::default()
+        });
+
+        let svg = render_shape_rect(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, None).0;
+
+        assert!(
+            svg.contains(r#"<stop offset="0" stop-color="rgb(255,0,0)"/><stop offset="0.25" stop-color="rgb(128,0,128)"/><stop offset="1" stop-color="rgb(0,0,255)"/>"#),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn render_shape_runs_a_linear_gradient_between_its_transform_points() {
+        // base 100×60 doubled into the 200×120 box at (10, 20)
+        let fill = gradient_fill(schema::tsd::GradientArchive {
+            stops: vec![gradient_stop(0.0, 1.0, 0.0, None), gradient_stop(1.0, 0.0, 1.0, None)],
+            transformgradient: transform((25.0, 15.0), (75.0, 45.0), (100.0, 60.0)),
+            ..Default::default()
+        });
+
+        let svg = render_shape_rect(&geometry(10.0, 20.0, 200.0, 120.0, 0.0), Some(&fill), None, None).0;
+
+        assert!(svg.contains(r#"x1="60" y1="50" x2="160" y2="110""#), "{svg}");
+    }
+
+    #[test]
+    fn render_shape_centres_a_radial_gradient_on_its_transform_start() {
+        let fill = gradient_fill(schema::tsd::GradientArchive {
+            r#type: Some(schema::tsd::gradient_archive::GradientType::Radial as i32),
+            stops: vec![gradient_stop(0.0, 1.0, 0.0, None), gradient_stop(1.0, 0.0, 1.0, None)],
+            transformgradient: transform((50.0, 30.0), (80.0, 70.0), (200.0, 120.0)),
+            ..Default::default()
+        });
+
+        let svg = render_shape_rect(&geometry(0.0, 0.0, 200.0, 120.0, 0.0), Some(&fill), None, None).0;
+
+        assert!(svg.contains(r#"cx="50" cy="30" r="50""#), "{svg}");
+    }
+
+    #[test]
+    fn render_shape_prefers_the_gradient_angle_over_its_transform() {
+        let fill = gradient_fill(schema::tsd::GradientArchive {
+            stops: vec![gradient_stop(0.0, 1.0, 0.0, None), gradient_stop(1.0, 0.0, 1.0, None)],
+            anglegradient: Some(schema::tsd::AngleGradientArchive { gradientangle: Some(0.0) }),
+            transformgradient: transform((25.0, 15.0), (75.0, 45.0), (200.0, 120.0)),
+            ..Default::default()
+        });
+
+        let svg = render_shape_rect(&geometry(0.0, 0.0, 200.0, 120.0, 0.0), Some(&fill), None, None).0;
+
+        assert!(svg.contains(r#"x1="0" y1="60" x2="200" y2="60""#), "{svg}");
     }
 
     #[test]
