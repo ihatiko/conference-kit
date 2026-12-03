@@ -31,7 +31,10 @@ pub fn render_shape(
         None => attrs.push_str(r#" fill="none""#),
     }
 
-    if let Some(stroke) = stroke {
+    // Keynote keeps a colored stroke on unstroked shapes and switches it
+    // off with an empty pattern.
+    let empty = schema::tsd::stroke_pattern_archive::StrokePatternType::TsdEmptyPattern as i32;
+    if let Some(stroke) = stroke.filter(|s| s.pattern.as_ref().and_then(|p| p.r#type) != Some(empty)) {
         if let Some(color) = &stroke.color {
             let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
             let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
@@ -113,5 +116,21 @@ mod tests {
         let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None);
 
         assert!(fragment.0.contains(r#"fill="none""#), "got {}", fragment.0);
+    }
+
+    #[test]
+    fn render_shape_draws_no_stroke_for_an_empty_stroke_pattern() {
+        let stroke = schema::tsd::StrokeArchive {
+            color: Some(schema::tsp::Color::default()),
+            pattern: Some(schema::tsd::StrokePatternArchive {
+                r#type: Some(schema::tsd::stroke_pattern_archive::StrokePatternType::TsdEmptyPattern as i32),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let fragment = render_shape(&schema::tsd::GeometryArchive::default(), None, Some(&stroke));
+
+        assert!(!fragment.0.contains("stroke="), "{}", fragment.0);
     }
 }

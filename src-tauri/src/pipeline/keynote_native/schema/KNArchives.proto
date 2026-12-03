@@ -287,6 +287,9 @@ message ThemeArchive {
 
 message SlideTreeArchive {
   optional .TSP.Reference rootSlideNode = 1;
+  // Not in the vendored upstream schema: newer Keynote (14.x) leaves
+  // rootSlideNode unset and lists the deck's KN.SlideNodeArchive refs here, in order.
+  repeated .TSP.Reference slides = 2;
 }
 
 message ShowArchive {

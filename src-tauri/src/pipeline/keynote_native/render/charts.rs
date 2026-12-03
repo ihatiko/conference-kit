@@ -7,21 +7,29 @@ use crate::pipeline::keynote_native::schema;
 /// `TSP.Reference` needing resolution — and is passed separately only so the
 /// borrow stays explicit.
 pub fn extract_chart_spec(chart: &schema::tsch::ChartArchive, grid: &schema::tsch::ChartGridArchive) -> ChartSpec {
-    let categories = grid.row_name.clone();
-
-    let series = grid
-        .column_name
+    let value = |row: usize, col: usize| {
+        grid.grid_row
+            .get(row)
+            .and_then(|r| r.value.get(col))
+            .and_then(|v| v.numeric_value)
+            .unwrap_or(0.0)
+    };
+    let by_row = chart.series_direction == Some(schema::tsch::SeriesDirection::ByRow as i32);
+    // By row: each data row is a series plotted across the column names.
+    // Otherwise (by column, Keynote's default) the axes swap.
+    let (categories, series_names) =
+        if by_row { (&grid.column_name, &grid.row_name) } else { (&grid.row_name, &grid.column_name) };
+    let series = series_names
         .iter()
         .enumerate()
-        .map(|(col_idx, name)| {
-            let values = grid
-                .grid_row
-                .iter()
-                .map(|row| row.value.get(col_idx).and_then(|v| v.numeric_value).unwrap_or(0.0))
+        .map(|(s, name)| {
+            let values = (0..categories.len())
+                .map(|c| if by_row { value(s, c) } else { value(c, s) })
                 .collect();
             (name.clone(), values)
         })
         .collect();
+    let categories = categories.clone();
 
     ChartSpec { kind: map_chart_kind(chart), categories, series }
 }
@@ -75,6 +83,30 @@ mod tests {
             vec![("Выручка".to_string(), vec![100.0, 150.0]), ("Прибыль".to_string(), vec![20.0, 30.0]),]
         );
         assert!(matches!(spec.kind, ChartKind::Bar));
+    }
+
+    #[test]
+    fn extract_chart_spec_reads_one_series_per_row_when_the_chart_is_grouped_by_row() {
+        let grid = schema::tsch::ChartGridArchive {
+            row_name: vec!["2024".into(), "2025".into()],
+            column_name: vec!["A".into(), "B".into(), "C".into()],
+            grid_row: vec![
+                schema::tsch::chart_grid_archive::GridRow { value: vec![grid_value(1.0), grid_value(2.0), grid_value(3.0)] },
+                schema::tsch::chart_grid_archive::GridRow { value: vec![grid_value(4.0), grid_value(5.0), grid_value(6.0)] },
+            ],
+        };
+        let chart = schema::tsch::ChartArchive {
+            series_direction: Some(schema::tsch::SeriesDirection::ByRow as i32),
+            ..Default::default()
+        };
+
+        let spec = extract_chart_spec(&chart, &grid);
+
+        assert_eq!(spec.categories, vec!["A", "B", "C"]);
+        assert_eq!(
+            spec.series,
+            vec![("2024".to_string(), vec![1.0, 2.0, 3.0]), ("2025".to_string(), vec![4.0, 5.0, 6.0])]
+        );
     }
 
     #[test]

@@ -123,6 +123,7 @@ mod tests {
     fn frames_returns_one_frame_with_every_drawable_when_there_are_no_builds() {
         let archive = Archive { messages: vec![] };
         let node = SlideNode {
+            style_ref: 0,
             drawable_refs: vec![1, 2, 3],
             note_ref: None,
             build_chunks: vec![],
@@ -144,6 +145,7 @@ mod tests {
             ],
         };
         let node = SlideNode {
+            style_ref: 0,
             drawable_refs: vec![1, 2, 3], // 1 = static background, always visible
             note_ref: None,
             build_chunks: vec![
@@ -167,6 +169,7 @@ mod tests {
             messages: vec![build_archive_message(10, 2), build_archive_message(11, 3)],
         };
         let node = SlideNode {
+            style_ref: 0,
             drawable_refs: vec![1, 2, 3],
             note_ref: None,
             build_chunks: vec![
@@ -188,6 +191,7 @@ mod tests {
         // step contributes nothing new, but the frame is still produced.
         let archive = Archive { messages: vec![] };
         let node = SlideNode {
+            style_ref: 0,
             drawable_refs: vec![1],
             note_ref: None,
             build_chunks: vec![BuildChunk { build_ref: 10, index: 0 }],

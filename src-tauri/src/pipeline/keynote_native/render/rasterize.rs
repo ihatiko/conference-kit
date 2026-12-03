@@ -21,6 +21,24 @@ fn system_fontdb() -> Arc<usvg::fontdb::Database> {
 
 /// A degenerate SVG (`width="0"`) would otherwise scale by infinity or NaN
 /// and paint nothing recognizable; 1:1 at least renders whatever is there.
+/// Keynote names fonts by PostScript name ("HelveticaNeue-Bold"), which
+/// fontdb's family query never matches: try that first, then the default.
+fn select_font(
+    font: &usvg::Font,
+    fontdb: &mut Arc<usvg::fontdb::Database>,
+) -> Option<usvg::fontdb::ID> {
+    font.families()
+        .iter()
+        .find_map(|family| match family {
+            usvg::FontFamily::Named(name) => fontdb
+                .faces()
+                .find(|face| face.post_script_name == *name)
+                .map(|face| face.id),
+            _ => None,
+        })
+        .or_else(|| (usvg::FontResolver::default_font_selector())(font, fontdb))
+}
+
 fn safe_scale(target_px: f32, document_units: f32) -> f32 {
     if document_units > 0.0 { target_px / document_units } else { 1.0 }
 }
@@ -32,6 +50,10 @@ fn safe_scale(target_px: f32, document_units: f32) -> f32 {
 pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, PipelineError> {
     let opt = usvg::Options {
         fontdb: system_fontdb(),
+        font_resolver: usvg::FontResolver {
+            select_font: Box::new(select_font),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let tree = usvg::Tree::from_str(svg, &opt)

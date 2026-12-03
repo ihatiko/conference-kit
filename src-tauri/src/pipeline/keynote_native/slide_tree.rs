@@ -3,19 +3,20 @@ use crate::pipeline::keynote_native::schema;
 use crate::pipeline::PipelineError;
 use prost::Message;
 
-/// `KN.SlideArchive`'s `message_type` id, per `dunhamsteve/iwork`'s
-/// `index/keynote.go` (`case 5: &KN.SlideArchive{}`) and cross-checked
-/// against Apple's own protobuf registry bundled with
-/// `psobot/keynote-parser` (`protos/versions/14.5/registry.json`, id `5` ->
-/// `"KN.SlideArchive"`). Note: id `6` maps to the identical class name in
-/// both sources — Keynote apparently reuses the `SlideArchive` wire shape
-/// for master/layout slides under a second id. `5` is used here because it
-/// immediately follows `SlideNodeArchive` (id `4`, the slide-tree node
-/// wrapper) in the registry's id space, consistent with `5` being the
-/// regular presentation slide payload referenced by that tree.
+/// `message_type` ids per `dunhamsteve/iwork`'s `index/keynote.go`:
+/// `KN.ShowArchive` (2), `KN.SlideNodeArchive` (4), `KN.SlideArchive` (5).
+const SHOW_MESSAGE_TYPE: u32 = 2;
+const SLIDE_NODE_MESSAGE_TYPE: u32 = 4;
 const SLIDE_ARCHIVE_MESSAGE_TYPE: u32 = 5;
 
+/// A `.key` holds far more `KN.SlideArchive`s than the deck has slides: every
+/// master/layout slide of the theme is one too. Only the slide tree hanging
+/// off `KN.ShowArchive` says which slides are the deck, and in what order.
+const MAX_TREE_DEPTH: u32 = 64;
+
 pub struct SlideNode {
+    /// `KN.SlideStyleArchive`: carries the background fill.
+    pub style_ref: u64,
     pub drawable_refs: Vec<u64>,
     pub note_ref: Option<u64>,
     /// `SlideArchive.builds` is deliberately not carried here: every build
@@ -29,50 +30,101 @@ pub struct BuildChunk {
     pub index: u32,
 }
 
-/// Collects every `KN.SlideArchive` message in `archive`, in the order they
-/// appear, extracting the `TSP.Reference` identifiers each one holds.
-/// Non-`SlideArchive` messages are skipped, not errored on.
+/// The deck's visible slides in presentation order: a pre-order walk of the
+/// slide tree in `KN.ShowArchive.slideTree`, skipping slides marked
+/// hidden ("skipped" in Keynote's UI), the same ones Keynote skips when playing.
 pub fn slides(archive: &Archive) -> Result<Vec<SlideNode>, PipelineError> {
-    let mut nodes = Vec::new();
-    for message in &archive.messages {
-        if message.message_type != SLIDE_ARCHIVE_MESSAGE_TYPE {
-            continue;
-        }
-        let parsed = schema::kn::SlideArchive::decode(message.payload.as_slice())
-            .map_err(|e| PipelineError::KeynoteSchemaUnrecognized(format!("bad SlideArchive: {e}")))?;
+    let unrecognized = |reason: String| PipelineError::KeynoteSchemaUnrecognized(reason);
+    let find = |id: u64, message_type: u32| {
+        archive
+            .messages
+            .iter()
+            .find(|m| m.identifier == id && m.message_type == message_type)
+    };
 
-        nodes.push(SlideNode {
-            drawable_refs: parsed.drawables.iter().map(|r| r.identifier).collect(),
-            note_ref: parsed.note.map(|r| r.identifier),
-            build_chunks: parsed
-                .build_chunks
-                .iter()
-                .map(|c| BuildChunk {
-                    build_ref: c.build.identifier,
-                    index: c.index,
-                })
-                .collect(),
-        });
+    let show = archive
+        .messages
+        .iter()
+        .find(|m| m.message_type == SHOW_MESSAGE_TYPE)
+        .ok_or_else(|| unrecognized("no KN.ShowArchive in .key package".into()))?;
+    let show = schema::kn::ShowArchive::decode(show.payload.as_slice())
+        .map_err(|e| unrecognized(format!("bad ShowArchive: {e}")))?;
+    // Newer Keynote lists the slide nodes flat; older files hang them off a root node.
+    let tree = show.slide_tree;
+    let top: Vec<u64> = if tree.slides.is_empty() {
+        let root = tree
+            .root_slide_node
+            .ok_or_else(|| unrecognized("KN.ShowArchive has no slide tree".into()))?;
+        vec![root.identifier]
+    } else {
+        tree.slides.iter().map(|r| r.identifier).collect()
+    };
+
+    let mut nodes = Vec::new();
+    let mut stack: Vec<(u64, u32)> = top.iter().rev().map(|id| (*id, 0)).collect();
+    while let Some((node_id, depth)) = stack.pop() {
+        if depth > MAX_TREE_DEPTH {
+            return Err(unrecognized(format!("slide tree deeper than {MAX_TREE_DEPTH} levels")));
+        }
+        let node = find(node_id, SLIDE_NODE_MESSAGE_TYPE)
+            .ok_or_else(|| unrecognized(format!("slide tree node {node_id} not found")))?;
+        let node = schema::kn::SlideNodeArchive::decode(node.payload.as_slice())
+            .map_err(|e| unrecognized(format!("bad SlideNodeArchive: {e}")))?;
+
+        if let (Some(slide), false) = (&node.slide, node.is_hidden) {
+            let message = find(slide.identifier, SLIDE_ARCHIVE_MESSAGE_TYPE).ok_or_else(|| {
+                unrecognized(format!("slide {} not found", slide.identifier))
+            })?;
+            nodes.push(slide_node(&message.payload)?);
+        }
+        // Reversed so the stack pops children in their stored order.
+        stack.extend(node.children.iter().rev().map(|c| (c.identifier, depth + 1)));
     }
     Ok(nodes)
 }
 
-/// Notes are stored as a `TSWP.StorageArchive` (its `text` field, a list of
-/// paragraph strings) under `note_ref`'s identifier. Returns `None` when
-/// there is no note reference, no message with that identifier, the message
-/// isn't a well-formed `StorageArchive`, or it has no text.
+fn slide_node(payload: &[u8]) -> Result<SlideNode, PipelineError> {
+    let parsed = schema::kn::SlideArchive::decode(payload)
+        .map_err(|e| PipelineError::KeynoteSchemaUnrecognized(format!("bad SlideArchive: {e}")))?;
+    Ok(SlideNode {
+        style_ref: parsed.style.identifier,
+        drawable_refs: parsed.drawables.iter().map(|r| r.identifier).collect(),
+        note_ref: parsed.note.map(|r| r.identifier),
+        build_chunks: parsed
+            .build_chunks
+            .iter()
+            .map(|c| BuildChunk {
+                build_ref: c.build.identifier,
+                index: c.index,
+            })
+            .collect(),
+    })
+}
+
+/// `KN.NoteArchive` (15) and `TSWP.StorageArchive` (2001), per
+/// `dunhamsteve/iwork`'s `index/keynote.go` and `index/common.go`.
+const NOTE_MESSAGE_TYPE: u32 = 15;
+const STORAGE_MESSAGE_TYPE: u32 = 2001;
+
+/// `note_ref` points at a `KN.NoteArchive`, whose `containedStorage` is the
+/// `TSWP.StorageArchive` holding the text. `None` when any link is missing
+/// or the text is empty.
 pub fn resolve_note_text(archive: &Archive, note_ref: Option<u64>) -> Option<String> {
-    let note_ref = note_ref?;
-    let storage = archive
-        .messages
-        .iter()
-        .find(|m| m.identifier == note_ref)
-        .and_then(|m| schema::tswp::StorageArchive::decode(m.payload.as_slice()).ok())?;
-    if storage.text.is_empty() {
-        None
-    } else {
-        Some(storage.text.join("\n"))
-    }
+    let payload = |id: u64, message_type: u32| {
+        archive
+            .messages
+            .iter()
+            .find(|m| m.identifier == id && m.message_type == message_type)
+            .map(|m| m.payload.as_slice())
+    };
+    let note = schema::kn::NoteArchive::decode(payload(note_ref?, NOTE_MESSAGE_TYPE)?).ok()?;
+    let storage = schema::tswp::StorageArchive::decode(payload(
+        note.contained_storage.identifier,
+        STORAGE_MESSAGE_TYPE,
+    )?)
+    .ok()?;
+    let text = storage.text.join("\n");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 #[cfg(test)]
@@ -80,113 +132,163 @@ mod tests {
     use super::*;
     use crate::pipeline::keynote_native::archive::RawMessage;
 
-    fn slide_archive_message(drawable_ids: &[u64], note_id: Option<u64>) -> RawMessage {
-        let archive = schema::kn::SlideArchive {
-            drawables: drawable_ids
-                .iter()
-                .map(|id| schema::tsp::Reference {
-                    identifier: *id,
-                    ..Default::default()
-                })
-                .collect(),
-            note: note_id.map(|id| schema::tsp::Reference {
-                identifier: id,
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
+    fn reference(identifier: u64) -> schema::tsp::Reference {
+        schema::tsp::Reference { identifier, ..Default::default() }
+    }
+
+    fn message<T: Message>(identifier: u64, message_type: u32, body: &T) -> RawMessage {
         let mut payload = Vec::new();
-        archive.encode(&mut payload).unwrap();
-        RawMessage {
-            identifier: 1,
-            message_type: SLIDE_ARCHIVE_MESSAGE_TYPE,
-            payload,
+        body.encode(&mut payload).unwrap();
+        RawMessage { identifier, message_type, payload }
+    }
+
+    fn slide_with_drawable(drawable: u64) -> schema::kn::SlideArchive {
+        schema::kn::SlideArchive { drawables: vec![reference(drawable)], ..Default::default() }
+    }
+
+    fn node(slide: u64, hidden: bool, children: &[u64]) -> schema::kn::SlideNodeArchive {
+        schema::kn::SlideNodeArchive {
+            slide: Some(reference(slide)),
+            is_hidden: hidden,
+            children: children.iter().map(|c| reference(*c)).collect(),
+            ..Default::default()
         }
     }
 
-    #[test]
-    fn slides_extracts_drawable_refs_and_note_ref_from_slide_archive_messages() {
-        let archive = Archive {
-            messages: vec![slide_archive_message(&[10, 11], Some(20))],
-        };
+    fn show(tree: schema::kn::SlideTreeArchive) -> RawMessage {
+        message(1, SHOW_MESSAGE_TYPE, &schema::kn::ShowArchive { slide_tree: tree, ..Default::default() })
+    }
 
-        let nodes = slides(&archive).expect("slides should parse a well-formed SlideArchive");
+    fn flat_tree(node_ids: &[u64]) -> schema::kn::SlideTreeArchive {
+        schema::kn::SlideTreeArchive {
+            slides: node_ids.iter().map(|id| reference(*id)).collect(),
+            ..Default::default()
+        }
+    }
 
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].drawable_refs, vec![10, 11]);
-        assert_eq!(nodes[0].note_ref, Some(20));
+    fn first_drawables(nodes: &[SlideNode]) -> Vec<u64> {
+        nodes.iter().map(|n| n.drawable_refs[0]).collect()
     }
 
     #[test]
-    fn slides_ignores_messages_that_are_not_slide_archives() {
+    fn slides_follows_the_show_slide_list_and_ignores_theme_master_slides() {
         let archive = Archive {
-            messages: vec![RawMessage {
-                identifier: 1,
-                message_type: 999999,
-                payload: vec![],
-            }],
+            messages: vec![
+                // A master slide: a SlideArchive no slide node points at.
+                message(50, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(99)),
+                show(flat_tree(&[20, 21])),
+                message(21, SLIDE_NODE_MESSAGE_TYPE, &node(31, false, &[])),
+                message(20, SLIDE_NODE_MESSAGE_TYPE, &node(30, false, &[])),
+                message(31, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(11)),
+                message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(10)),
+            ],
         };
 
-        let nodes = slides(&archive).expect("non-slide messages must be skipped, not error");
+        let nodes = slides(&archive).unwrap();
 
-        assert!(nodes.is_empty());
+        assert_eq!(first_drawables(&nodes), vec![10, 11]);
     }
 
     #[test]
-    fn slides_extracts_build_chunks_with_their_ordering_index() {
-        let inner = schema::kn::SlideArchive {
-            builds: vec![schema::tsp::Reference {
-                identifier: 30,
-                ..Default::default()
-            }],
+    fn slides_skips_hidden_slides() {
+        let archive = Archive {
+            messages: vec![
+                show(flat_tree(&[20, 21])),
+                message(20, SLIDE_NODE_MESSAGE_TYPE, &node(30, true, &[])),
+                message(21, SLIDE_NODE_MESSAGE_TYPE, &node(31, false, &[])),
+                message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(10)),
+                message(31, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(11)),
+            ],
+        };
+
+        assert_eq!(first_drawables(&slides(&archive).unwrap()), vec![11]);
+    }
+
+    #[test]
+    fn slides_walks_an_older_root_node_tree_depth_first() {
+        let root = schema::kn::SlideNodeArchive {
+            children: vec![reference(20), reference(22)],
+            ..Default::default()
+        };
+        let archive = Archive {
+            messages: vec![
+                show(schema::kn::SlideTreeArchive { root_slide_node: Some(reference(19)), ..Default::default() }),
+                message(19, SLIDE_NODE_MESSAGE_TYPE, &root),
+                message(20, SLIDE_NODE_MESSAGE_TYPE, &node(30, false, &[21])),
+                message(21, SLIDE_NODE_MESSAGE_TYPE, &node(31, false, &[])),
+                message(22, SLIDE_NODE_MESSAGE_TYPE, &node(32, false, &[])),
+                message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(10)),
+                message(31, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(11)),
+                message(32, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(12)),
+            ],
+        };
+
+        assert_eq!(first_drawables(&slides(&archive).unwrap()), vec![10, 11, 12]);
+    }
+
+    #[test]
+    fn slides_is_schema_unrecognized_without_a_show_archive() {
+        let archive = Archive {
+            messages: vec![message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(10))],
+        };
+
+        assert!(matches!(slides(&archive), Err(PipelineError::KeynoteSchemaUnrecognized(_))));
+    }
+
+    #[test]
+    fn slides_extracts_note_ref_and_build_chunks() {
+        let slide = schema::kn::SlideArchive {
+            note: Some(reference(40)),
             build_chunks: vec![schema::kn::BuildChunkArchive {
-                build: schema::tsp::Reference {
-                    identifier: 30,
-                    ..Default::default()
-                },
-                index: 0,
+                build: reference(50),
+                index: 2,
                 ..Default::default()
             }],
-            ..Default::default()
+            ..slide_with_drawable(10)
         };
-        let mut payload = Vec::new();
-        inner.encode(&mut payload).unwrap();
         let archive = Archive {
-            messages: vec![RawMessage {
-                identifier: 1,
-                message_type: SLIDE_ARCHIVE_MESSAGE_TYPE,
-                payload,
-            }],
+            messages: vec![
+                show(flat_tree(&[20])),
+                message(20, SLIDE_NODE_MESSAGE_TYPE, &node(30, false, &[])),
+                message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide),
+            ],
         };
 
-        let nodes = slides(&archive).expect("slides should parse a well-formed SlideArchive");
+        let nodes = slides(&archive).unwrap();
 
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].build_chunks.len(), 1);
-        assert_eq!(nodes[0].build_chunks[0].build_ref, 30);
-        assert_eq!(nodes[0].build_chunks[0].index, 0);
+        assert_eq!(nodes[0].note_ref, Some(40));
+        assert_eq!(nodes[0].build_chunks[0].build_ref, 50);
+        assert_eq!(nodes[0].build_chunks[0].index, 2);
     }
 
     #[test]
-    fn resolve_note_text_finds_the_storage_archive_by_identifier() {
+    fn resolve_note_text_follows_the_note_archive_to_its_storage() {
+        let note = schema::kn::NoteArchive { contained_storage: reference(21) };
         let storage = schema::tswp::StorageArchive {
-            text: vec!["тезисы".to_string()],
+            text: vec!["тезисы\nвторая строка".to_string()],
             ..Default::default()
         };
-        let mut payload = Vec::new();
-        storage.encode(&mut payload).unwrap();
         let archive = Archive {
-            messages: vec![RawMessage {
-                identifier: 20,
-                message_type: 0,
-                payload,
-            }],
+            messages: vec![
+                message(20, NOTE_MESSAGE_TYPE, &note),
+                message(21, STORAGE_MESSAGE_TYPE, &storage),
+            ],
         };
 
-        assert_eq!(
-            resolve_note_text(&archive, Some(20)),
-            Some("тезисы".to_string())
-        );
+        assert_eq!(resolve_note_text(&archive, Some(20)), Some("тезисы\nвторая строка".to_string()));
+    }
+
+    #[test]
+    fn resolve_note_text_is_none_for_an_empty_note() {
+        let note = schema::kn::NoteArchive { contained_storage: reference(21) };
+        let archive = Archive {
+            messages: vec![
+                message(20, NOTE_MESSAGE_TYPE, &note),
+                message(21, STORAGE_MESSAGE_TYPE, &schema::tswp::StorageArchive::default()),
+            ],
+        };
+
+        assert_eq!(resolve_note_text(&archive, Some(20)), None);
     }
 
     #[test]

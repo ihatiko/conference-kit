@@ -2,7 +2,7 @@ use super::archive::{self, Archive, RawMessage};
 use super::render::images::render_image;
 use super::render::shapes::{render_shape, SvgFragment};
 use super::render::svg_doc::{assemble_svg, ConversionWarning};
-use super::render::text::{render_text, render_text_runs, split_into_runs, StyledRun};
+use super::render::text::{render_text_block, split_into_runs, StyledRun};
 use super::render::{builds, charts, rasterize};
 use super::{schema, slide_tree};
 use crate::deck::{Slide, SlideContent};
@@ -45,6 +45,9 @@ mod message_type {
     pub const TABLE_INFO: u32 = 6000;
     pub const PACKAGE_METADATA: u32 = 11006;
     pub const SHOW: u32 = 2;
+    /// A texted shape's style: wraps `TSD.ShapeStyleArchive` as its `super`.
+    pub const TSWP_SHAPE_STYLE: u32 = 2025;
+    pub const TSD_SHAPE_STYLE: u32 = 3015;
 }
 
 /// `TSCH.ChartArchive` has no `message_type` of its own: it is a proto2
@@ -63,12 +66,8 @@ const DEFAULT_SLIDE_SIZE: (f32, f32) = (1024.0, 576.0);
 /// look visibly soft next to a PDF-imported deck on a retina display.
 const TARGET_WIDTH_PX: u32 = 1920;
 
-/// Text is drawn as a single line anchored at the shape's top-left, so the
-/// baseline has to sit one line-height down or the glyphs render above the
-/// shape and get clipped by the slide edge.
-/// ponytail: fixed offset, no line breaking or vertical centering — upgrade
-/// to real text layout when a fixture shows it mattering (Task 16/17).
-const TEXT_BASELINE_OFFSET: f32 = 20.0;
+/// Guards style inheritance against a corrupt file whose parents form a cycle.
+const MAX_STYLE_DEPTH: usize = 32;
 
 /// Renders every slide of a `.key` package to one PNG per build step, with
 /// no dependency on Keynote.app being installed.
@@ -109,7 +108,8 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
         let frame_sets = builds::frames(&archive, node);
         let mut base64_pngs = Vec::with_capacity(frame_sets.len());
         for visible in &frame_sets {
-            let fragments = renderer.frame_fragments(node, visible)?;
+            let mut fragments = vec![Ok(renderer.background(node))];
+            fragments.extend(renderer.frame_fragments(node, visible)?);
             // The SVG stays in the slide's own layout points; rasterize()
             // scales it to the output resolution.
             let (svg, _warnings) = assemble_svg(&fragments, width, height);
@@ -303,46 +303,110 @@ impl<'a> Renderer<'a> {
         // chunks, not a list of separate paragraphs — paragraph breaks are
         // already embedded as `\n` inside the chunks. So it concatenates
         // with no separator; inserting one would shift every character
-        // index in `table_char_style` and mis-slice the styled runs.
+        // index in the style tables and mis-slice the styled runs.
         let text: String = storage.text.concat();
         if text.trim().is_empty() {
             return None;
         }
 
-        let (x, y, width, _) = geometry_box(shape.super_.geometry.as_ref());
-        let baseline = y + TEXT_BASELINE_OFFSET;
+        let (x, y, _, _) = geometry_box(shape.super_.geometry.as_ref());
+        let runs = split_into_runs(
+            &text,
+            storage.table_para_style.as_ref(),
+            storage.table_char_style.as_ref(),
+        );
+        Some(render_text_block(&runs, |run| self.run_style(run), x, y))
+    }
 
-        let runs: Vec<StyledRun> = match &storage.table_char_style {
-            Some(table) => split_into_runs(&text, table),
-            None => Vec::new(),
-        };
+    /// A run's character style is its paragraph style's character
+    /// properties, overridden by its own character style's — each resolved
+    /// through its inheritance chain first.
+    fn run_style(&self, run: &StyledRun) -> Option<schema::tswp::CharacterStylePropertiesArchive> {
+        let paragraph = run.para_ref.and_then(|id| {
+            self.inherited(id, |m| {
+                let s = schema::tswp::ParagraphStyleArchive::decode(m.payload.as_slice()).ok()?;
+                Some((s.super_.parent.map(|r| r.identifier), s.char_properties))
+            })
+        });
+        let character = run.char_ref.and_then(|id| {
+            self.inherited(id, |m| {
+                let s = schema::tswp::CharacterStyleArchive::decode(m.payload.as_slice()).ok()?;
+                Some((s.super_.parent.map(|r| r.identifier), s.char_properties))
+            })
+        });
+        merged([paragraph, character])
+    }
 
-        Some(match runs.len() {
-            0 => render_text(&text, None, x, baseline, width),
-            1 => render_text(
-                runs[0].text,
-                runs[0].style_ref.and_then(|r| self.character_style(r)).as_ref(),
-                x,
-                baseline,
-                width,
-            ),
-            _ => render_text_runs(&runs, |r| self.character_style(r), x, baseline),
+    /// Keynote styles inherit: whatever a style leaves unset comes from its
+    /// nearest `TSS.StyleArchive.parent`. `step` decodes one style into its
+    /// parent and its own properties; the chain is merged root-first.
+    fn inherited<P: Message + Default>(
+        &self,
+        id: u64,
+        step: impl Fn(&RawMessage) -> Option<(Option<u64>, Option<P>)>,
+    ) -> Option<P> {
+        let mut chain = Vec::new();
+        let mut next = Some(id);
+        while let Some(id) = next.take() {
+            if chain.len() >= MAX_STYLE_DEPTH {
+                break;
+            }
+            let Some((parent, props)) = self.by_id.get(&id).and_then(|m| step(m)) else { break };
+            chain.push(props);
+            next = parent;
+        }
+        chain.reverse();
+        merged(chain)
+    }
+
+    /// A shape's fill and stroke, whichever of the two shape style archives
+    /// its style reference points at.
+    fn shape_style(&self, id: u64) -> Option<schema::tsd::ShapeStylePropertiesArchive> {
+        self.inherited(id, |m| {
+            let style = match m.message_type {
+                message_type::TSWP_SHAPE_STYLE => {
+                    schema::tswp::ShapeStyleArchive::decode(m.payload.as_slice()).ok()?.super_
+                }
+                message_type::TSD_SHAPE_STYLE => {
+                    schema::tsd::ShapeStyleArchive::decode(m.payload.as_slice()).ok()?
+                }
+                _ => return None,
+            };
+            Some((style.super_.parent.map(|r| r.identifier), style.shape_properties))
         })
     }
 
-    /// `table_char_style` entries point at `TSWP.CharacterStyleArchive`
-    /// messages, whose actual attributes live one level down in
-    /// `char_properties` — the shape `render::text` wants.
-    fn character_style(&self, id: u64) -> Option<schema::tswp::CharacterStylePropertiesArchive> {
-        self.decode::<schema::tswp::CharacterStyleArchive>(id)?.char_properties
+    /// The slide's background as a full-slide rectangle; white, Keynote's
+    /// own default, when the slide style chain sets no fill.
+    fn background(&self, node: &slide_tree::SlideNode) -> SvgFragment {
+        let fill = self
+            .inherited(node.style_ref, |m| {
+                let s = schema::kn::SlideStyleArchive::decode(m.payload.as_slice()).ok()?;
+                Some((s.super_.parent.map(|r| r.identifier), s.slide_properties))
+            })
+            .and_then(|p| p.fill);
+        let white = schema::tsd::FillArchive {
+            color: Some(schema::tsp::Color {
+                model: schema::tsp::color::ColorModel::Rgb as i32,
+                r: Some(1.0),
+                g: Some(1.0),
+                b: Some(1.0),
+                a: Some(1.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (width, height) = self.slide_size;
+        let canvas = schema::tsd::GeometryArchive {
+            position: Some(schema::tsp::Point { x: 0.0, y: 0.0 }),
+            size: Some(schema::tsp::Size { width, height }),
+            ..Default::default()
+        };
+        render_shape(&canvas, Some(fill.as_ref().unwrap_or(&white)), None)
     }
 
     fn shape_fragment(&self, shape: &schema::tsd::ShapeArchive) -> SvgFragment {
-        let style = shape
-            .style
-            .as_ref()
-            .and_then(|r| self.decode::<schema::tsd::ShapeStyleArchive>(r.identifier))
-            .and_then(|s| s.shape_properties);
+        let style = shape.style.as_ref().and_then(|r| self.shape_style(r.identifier));
         let default_geometry = schema::tsd::GeometryArchive::default();
         render_shape(
             shape.super_.geometry.as_ref().unwrap_or(&default_geometry),
@@ -423,6 +487,21 @@ impl<'a> Renderer<'a> {
         let png = chart_render::render_chart_png(&spec, w.round() as u32, h.round() as u32)?;
         Ok(render_image(&png, "image/png", x, y, w, h))
     }
+}
+
+/// Protobuf merging — later bytes override scalars and merge nested
+/// messages — is exactly style inheritance, so a chain ordered base-first
+/// is encoded back to back and decoded once.
+/// shortcut: repeated fields concatenate instead of overriding; none of the
+/// properties the renderer reads are repeated.
+fn merged<P: Message + Default>(chain: impl IntoIterator<Item = Option<P>>) -> Option<P> {
+    let mut bytes = Vec::new();
+    let mut any = false;
+    for props in chain.into_iter().flatten() {
+        props.encode(&mut bytes).ok()?;
+        any = true;
+    }
+    any.then(|| P::decode(bytes.as_slice()).ok()).flatten()
 }
 
 fn geometry_box(geometry: Option<&schema::tsd::GeometryArchive>) -> (f32, f32, f32, f32) {
@@ -572,6 +651,29 @@ mod tests {
         }
     }
 
+    fn reference(identifier: u64) -> schema::tsp::Reference {
+        schema::tsp::Reference { identifier, ..Default::default() }
+    }
+
+    /// A one-slide deck the way Keynote stores it: `KN.ShowArchive` (id 2)
+    /// lists slide node 3, which points at the `KN.SlideArchive` (id 1).
+    fn deck_with_size(slide: &schema::kn::SlideArchive, size: schema::tsp::Size) -> Vec<u8> {
+        let show = schema::kn::ShowArchive {
+            slide_tree: schema::kn::SlideTreeArchive { slides: vec![reference(3)], ..Default::default() },
+            size,
+            ..Default::default()
+        };
+        let node = schema::kn::SlideNodeArchive { slide: Some(reference(1)), ..Default::default() };
+        let mut stream = envelope(2, message_type::SHOW, &encoded(&show));
+        stream.extend(envelope(3, 4, &encoded(&node)));
+        stream.extend(envelope(1, 5, &encoded(slide)));
+        stream
+    }
+
+    fn deck(slide: &schema::kn::SlideArchive) -> Vec<u8> {
+        deck_with_size(slide, schema::tsp::Size::default())
+    }
+
     fn slide_with(drawable_ids: &[u64]) -> schema::kn::SlideArchive {
         schema::kn::SlideArchive {
             drawables: drawable_ids
@@ -584,7 +686,7 @@ mod tests {
 
     #[test]
     fn render_keynote_native_produces_one_frame_per_slide_when_there_are_no_builds() {
-        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10])));
+        let mut stream = deck(&slide_with(&[10]));
         stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0))));
 
         let dir = temp_dir("nobuilds");
@@ -609,7 +711,7 @@ mod tests {
         // omitted `fill` to black, so getting this wrong turns every such
         // slide into a solid black card — the single most destructive way
         // this renderer can fail while still "succeeding".
-        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10])));
+        let mut stream = deck(&slide_with(&[10]));
         stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 1024.0, 576.0))));
 
         let dir = temp_dir("unfilled");
@@ -655,7 +757,7 @@ mod tests {
             attributes: schema::kn::BuildAttributesArchive::default(),
         };
 
-        let mut stream = envelope(1, 5, &encoded(&slide));
+        let mut stream = deck(&slide);
         stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(0.0, 0.0, 50.0, 50.0, 40))));
         stream.extend(envelope(11, message_type::SHAPE, &encoded(&filled_shape(50.0, 0.0, 50.0, 50.0, 40))));
         stream.extend(envelope(30, 8, &encoded(&build)));
@@ -681,7 +783,7 @@ mod tests {
 
     #[test]
     fn render_keynote_native_skips_an_unhandled_drawable_but_still_renders_the_slide() {
-        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10, 11])));
+        let mut stream = deck(&slide_with(&[10, 11]));
         stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0))));
         stream.extend(envelope(11, 424242, b"unrecognized drawable"));
 
@@ -703,15 +805,8 @@ mod tests {
 
     #[test]
     fn render_keynote_native_takes_the_output_aspect_ratio_from_the_show_archive() {
-        let show = schema::kn::ShowArchive {
-            theme: schema::tsp::Reference::default(),
-            slide_tree: schema::kn::SlideTreeArchive::default(),
-            size: schema::tsp::Size { width: 640.0, height: 480.0 },
-            stylesheet: schema::tsp::Reference::default(),
-            ..Default::default()
-        };
-        let mut stream = envelope(2, message_type::SHOW, &encoded(&show));
-        stream.extend(envelope(1, 5, &encoded(&slide_with(&[10]))));
+        let mut stream =
+            deck_with_size(&slide_with(&[10]), schema::tsp::Size { width: 640.0, height: 480.0 });
         stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0))));
 
         let dir = temp_dir("size");
@@ -749,7 +844,7 @@ mod tests {
         };
 
         let archive_messages = {
-            let mut stream = envelope(1, 5, &encoded(&slide_with(&[11])));
+            let mut stream = deck(&slide_with(&[11]));
             stream.extend(envelope(11, message_type::SHAPE_INFO, &encoded(&info)));
             stream.extend(envelope(12, 2001, &encoded(&storage)));
             stream
@@ -774,7 +869,7 @@ mod tests {
 
     #[test]
     fn frame_fragments_keeps_the_slides_z_order_not_the_visible_sets_iteration_order() {
-        let mut stream = envelope(1, 5, &encoded(&slide_with(&[10, 11, 12])));
+        let mut stream = deck(&slide_with(&[10, 11, 12]));
         stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(1.0, 0.0, 1.0, 1.0))));
         stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(2.0, 0.0, 1.0, 1.0))));
         stream.extend(envelope(12, message_type::SHAPE, &encoded(&shape(3.0, 0.0, 1.0, 1.0))));
@@ -861,5 +956,28 @@ mod tests {
         let payload = encoded(&shape(0.0, 0.0, 1.0, 1.0));
 
         assert!(extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD).is_none());
+    }
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/keynote/{name}.key"))
+    }
+
+    /// Real files saved by Keynote 14 through AppleScript: one slide each on
+    /// the "Белая" theme, which also ships a dozen master slides that must
+    /// not turn into extra deck slides.
+    #[test]
+    fn every_committed_keynote_fixture_renders_as_one_slide() {
+        for name in ["text-and-shapes", "image", "table", "chart", "two-step-build"] {
+            let slides = render_at_width(&fixture(name), TEST_WIDTH_PX)
+                .unwrap_or_else(|e| panic!("{name}.key should render natively: {e:?}"));
+            assert_eq!(slides.len(), 1, "{name}.key");
+        }
+    }
+
+    #[test]
+    fn a_real_keynote_file_carries_its_presenter_notes() {
+        let slides = render_at_width(&fixture("text-and-shapes"), TEST_WIDTH_PX).unwrap();
+
+        assert_eq!(slides[0].notes.as_deref(), Some("Первая заметка\nвторая строка"));
     }
 }
