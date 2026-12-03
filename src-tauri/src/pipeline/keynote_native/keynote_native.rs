@@ -333,7 +333,7 @@ impl<'a> Renderer<'a> {
             message_type::TABLE_INFO => self.decode::<schema::tst::TableInfoArchive>(id)?.super_.geometry,
             _ => None,
         };
-        geometry.as_ref().map(|g| turned_bounds(g))
+        geometry.as_ref().map(turned_bounds)
     }
 
     fn render_plain_shape(&self, id: u64) -> Result<SvgFragment, PipelineError> {
@@ -607,7 +607,7 @@ impl<'a> Renderer<'a> {
         // read is a failed conversion, not an unsupported feature. Dropping
         // it would hand back a slide with a hole in it and call that success.
         //
-        // Deliberately re-tagged as KeynoteRenderFailed: resolve_data_reference
+        // Deliberately re-tagged as KeynoteRenderFailed: read_data
         // reports a missing zip entry as KeynoteSchemaUnrecognized, which is
         // right for "this is not a .key at all" but wrong here — letting it
         // through unchanged would make one unreadable image bounce the whole

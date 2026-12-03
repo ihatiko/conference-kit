@@ -166,17 +166,6 @@ pub fn open(path: &Path) -> Result<Archive, PipelineError> {
     Ok(Archive { messages })
 }
 
-/// Reads one entry out of a `.key` zip by its package-relative path (e.g.
-/// `Data/photo.png`), inferring a MIME type from the path's extension.
-/// Resolving an actual `TSP.DataReference` protobuf value into this path
-/// string is the orchestration layer's job, not this function's.
-pub fn resolve_data_reference(
-    path: &Path,
-    package_path: &str,
-) -> Result<(Vec<u8>, String), PipelineError> {
-    read_data(&mut open_package(path)?, package_path)
-}
-
 /// The `.key` package's zip, opened once for any number of `read_data`.
 pub fn open_package(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, PipelineError> {
     let file = std::fs::File::open(path)?;
@@ -184,7 +173,10 @@ pub fn open_package(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, Pipel
         .map_err(|e| PipelineError::KeynoteSchemaUnrecognized(format!("not a valid .key zip: {e}")))
 }
 
-/// `resolve_data_reference` on an already open package.
+/// Reads one entry out of an open `.key` package by its package-relative
+/// path (e.g. `Data/photo.png`), as picture bytes the renderer can draw,
+/// with a MIME type from the path's extension. Resolving a
+/// `TSP.DataReference` into this path is the caller's job.
 pub fn read_data(
     zip: &mut zip::ZipArchive<std::fs::File>,
     package_path: &str,
@@ -534,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_data_reference_reads_bytes_and_infers_mime_from_extension() {
+    fn read_data_reads_bytes_and_infers_mime_from_extension() {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-data-{}",
             std::process::id()
@@ -549,7 +541,7 @@ mod tests {
         zip.write_all(b"fake-png-bytes").unwrap();
         zip.finish().unwrap();
 
-        let (bytes, mime) = resolve_data_reference(&key_path, "Data/photo.png").unwrap();
+        let (bytes, mime) = read_data(&mut open_package(&key_path).unwrap(), "Data/photo.png").unwrap();
 
         assert_eq!(bytes, b"fake-png-bytes");
         assert_eq!(mime, "image/png");
@@ -558,7 +550,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_data_reference_infers_mime_case_insensitively() {
+    fn read_data_infers_mime_case_insensitively() {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-data-case-{}",
             std::process::id()
@@ -573,7 +565,7 @@ mod tests {
         zip.write_all(b"fake-png-bytes").unwrap();
         zip.finish().unwrap();
 
-        let (_, mime) = resolve_data_reference(&key_path, "Data/PHOTO.PNG").unwrap();
+        let (_, mime) = read_data(&mut open_package(&key_path).unwrap(), "Data/PHOTO.PNG").unwrap();
 
         assert_eq!(mime, "image/png");
 
@@ -581,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_data_reference_returns_keynote_schema_unrecognized_when_path_is_missing() {
+    fn read_data_returns_keynote_schema_unrecognized_when_path_is_missing() {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-data-missing-{}",
             std::process::id()
@@ -596,7 +588,7 @@ mod tests {
         zip.write_all(b"fake-png-bytes").unwrap();
         zip.finish().unwrap();
 
-        let err = resolve_data_reference(&key_path, "Data/missing.png").unwrap_err();
+        let err = read_data(&mut open_package(&key_path).unwrap(), "Data/missing.png").unwrap_err();
 
         assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
 
