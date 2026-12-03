@@ -980,4 +980,71 @@ mod tests {
 
         assert_eq!(slides[0].notes.as_deref(), Some("Первая заметка\nвторая строка"));
     }
+
+    /// Share of pixels that differ visibly (summed RGBA delta over 30, which
+    /// absorbs antialiasing differences between the two rasterizers).
+    fn pixel_diff_ratio(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
+        let differing = a
+            .pixels()
+            .zip(b.pixels())
+            .filter(|(pa, pb)| {
+                pa.0.iter().zip(pb.0.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).sum::<i32>() > 30
+            })
+            .count();
+        differing as f64 / (a.width() * a.height()) as f64
+    }
+
+    fn decode_png(base64_png: &str) -> image::RgbaImage {
+        image::load_from_memory(&STANDARD.decode(base64_png).unwrap()).unwrap().to_rgba8()
+    }
+
+    /// The baseline is Keynote.app's own PDF export of each fixture, which
+    /// holds every slide fully built — so it is compared to the last frame.
+    #[test]
+    #[ignore = "needs Keynote.app; run: cargo test --lib keynote_pixel_diff -- --ignored --nocapture"]
+    fn keynote_pixel_diff_native_render_matches_keynote_pdf_export() {
+        const MAX_DIFF: f64 = 0.05;
+        let dir = temp_dir("pixel-diff");
+        let mut failures = Vec::new();
+        for name in ["text-and-shapes", "image", "table", "chart", "two-step-build"] {
+            let pdf_path = dir.join(format!("{name}.pdf"));
+            let script = format!(
+                r#"tell application "Keynote"
+                    set theDoc to open POSIX file "{}"
+                    export theDoc to POSIX file "{}" as PDF
+                    close theDoc saving no
+                end tell"#,
+                fixture(name).display(),
+                pdf_path.display()
+            );
+            let status = std::process::Command::new("osascript").arg("-e").arg(&script).status().unwrap();
+            assert!(status.success(), "{name}: Keynote.app PDF export failed");
+
+            let native = render_keynote_native(&fixture(name)).unwrap();
+            let baseline = crate::pipeline::pdf::render_pdf(&pdf_path).unwrap();
+            assert_eq!(native.len(), baseline.len(), "{name}: slide count");
+
+            for (index, (native, baseline)) in native.iter().zip(&baseline).enumerate() {
+                let (SlideContent::ImageFrames { base64_pngs }, SlideContent::Image { base64_png }) =
+                    (&native.content, &baseline.content)
+                else {
+                    panic!("{name}: unexpected slide content kinds");
+                };
+                let ours = decode_png(base64_pngs.last().unwrap());
+                let theirs = image::imageops::resize(
+                    &decode_png(base64_png),
+                    ours.width(),
+                    ours.height(),
+                    image::imageops::FilterType::Triangle,
+                );
+                let ratio = pixel_diff_ratio(&ours, &theirs);
+                eprintln!("{name} slide {index}: {:.2}% of pixels differ", ratio * 100.0);
+                if ratio > MAX_DIFF {
+                    failures.push(format!("{name} slide {index}: {:.2}%", ratio * 100.0));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(failures.is_empty(), "over {}% different: {failures:?}", MAX_DIFF * 100.0);
+    }
 }
