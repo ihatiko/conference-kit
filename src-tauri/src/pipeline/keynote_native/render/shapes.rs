@@ -2,6 +2,12 @@ use crate::pipeline::keynote_native::schema;
 
 pub struct SvgFragment(pub String);
 
+/// A `TSP.Color` as CSS `rgb(…)`. iWork stores sRGB components in 0..1.
+pub fn css_color(color: &schema::tsp::Color) -> String {
+    let channel = |c: Option<f32>| (c.unwrap_or(0.0) * 255.0).round() as u8;
+    format!("rgb({},{},{})", channel(color.r), channel(color.g), channel(color.b))
+}
+
 pub fn render_shape(
     geometry: &schema::tsd::GeometryArchive,
     fill: Option<&schema::tsd::FillArchive>,
@@ -22,12 +28,7 @@ pub fn render_shape(
     // gradient/image fill this renderer does not handle yet — is explicitly
     // `none`.
     match fill.and_then(|fill| fill.color.as_ref()) {
-        Some(color) => {
-            let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
-            let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
-            let b = (color.b.unwrap_or(0.0) * 255.0).round() as u8;
-            attrs.push_str(&format!(r#" fill="rgb({r},{g},{b})""#));
-        }
+        Some(color) => attrs.push_str(&format!(r#" fill="{}""#, css_color(color))),
         None => attrs.push_str(r#" fill="none""#),
     }
 
@@ -36,10 +37,7 @@ pub fn render_shape(
     let empty = schema::tsd::stroke_pattern_archive::StrokePatternType::TsdEmptyPattern as i32;
     if let Some(stroke) = stroke.filter(|s| s.pattern.as_ref().and_then(|p| p.r#type) != Some(empty)) {
         if let Some(color) = &stroke.color {
-            let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
-            let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
-            let b = (color.b.unwrap_or(0.0) * 255.0).round() as u8;
-            attrs.push_str(&format!(r#" stroke="rgb({r},{g},{b})" stroke-width="{}""#, stroke.width.unwrap_or(1.0)));
+            attrs.push_str(&format!(r#" stroke="{}" stroke-width="{}""#, css_color(color), stroke.width.unwrap_or(1.0)));
         }
     }
 

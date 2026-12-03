@@ -5,6 +5,7 @@ use super::render::svg_doc::{assemble_svg, ConversionWarning};
 use super::render::text::{render_text_block, split_into_runs, Align, RunStyle, StyledRun, TextBox};
 use super::render::{builds, charts, rasterize, tables};
 use super::{schema, slide_tree};
+use schema::tsch::generated;
 use crate::deck::{Slide, SlideContent};
 use crate::pipeline::chart_render;
 use crate::pipeline::PipelineError;
@@ -62,6 +63,20 @@ mod message_type {
 /// see `TSCHArchives.proto`). prost has no extension support, so the field's
 /// bytes are lifted out of the raw payload by hand — see `extension_bytes`.
 const CHART_ARCHIVE_EXTENSION_FIELD: u32 = 10000;
+
+/// TSCH's style archives (series, axis, chart) carry their properties the
+/// same way: as a `TSCH.Generated` message in extension field 10000.
+const STYLE_PROPERTIES_EXTENSION_FIELD: u32 = 10000;
+
+/// Chart raster resolution in px per slide point: the chart is embedded as
+/// an image and rasterized a second time with the slide.
+const CHART_SCALE: f32 = 2.0;
+/// Label size when the chart's axis style names none.
+const DEFAULT_CHART_LABEL_SIZE: f32 = 18.0;
+/// Keynote's default value axis: four steps from zero.
+/// shortcut: the per-axis "number of steps" setting is not read — read it
+/// when a deck uses another count.
+const KEYNOTE_VALUE_STEPS: u32 = 4;
 
 /// Keynote's own default 16:9 slide canvas, used only when the deck carries
 /// no readable `KN.ShowArchive`.
@@ -679,12 +694,50 @@ impl<'a> Renderer<'a> {
             return Err(failed(format!("chart {id} has a zero-sized frame")));
         }
 
+        let mut spec = charts::extract_chart_spec(&chart, grid);
+        let style_extension = |r: &schema::tsp::Reference| {
+            extension_bytes(&self.by_id.get(&r.identifier)?.payload, STYLE_PROPERTIES_EXTENSION_FIELD)
+        };
+        spec.style.palette = chart
+            .series_theme_styles
+            .iter()
+            .filter_map(|r| generated::ChartSeriesStyleArchive::decode(style_extension(r)?).ok())
+            .filter_map(|style| charts::series_color(&spec.kind, &style))
+            .collect();
+        spec.style.bar_gaps = chart
+            .chart_style
+            .as_ref()
+            .and_then(|r| generated::ChartStyleArchive::decode(style_extension(r)?).ok())
+            .and_then(|style| charts::bar_gaps(&style));
+        let label = chart
+            .value_axis_styles
+            .first()
+            .and_then(|r| generated::ChartAxisStyleArchive::decode(style_extension(r)?).ok())
+            .and_then(|style| charts::value_label_style_index(&style))
+            .and_then(|i| chart.paragraph_styles.get(i))
+            .and_then(|r| self.paragraph_style(r.identifier)?.0);
+        let font_size = label.as_ref().and_then(|l| l.font_size).unwrap_or(DEFAULT_CHART_LABEL_SIZE);
+        let family = label
+            .as_ref()
+            .and_then(|l| l.font_name.as_deref())
+            .and_then(rasterize::font_family)
+            .unwrap_or_else(|| "sans-serif".into());
+
+        // Keynote's frame is the plot area itself; axis labels hang outside
+        // it. Margins sized in label heights leave room for them, and the
+        // chart renders at CHART_SCALE px per point so it stays sharp.
+        let [left, top, right, bottom] = [3.0, 1.0, 1.0, 2.0].map(|lines| lines * font_size);
+        let k = CHART_SCALE;
+        spec.style.label_font = Some(((font_size * k) as f64, family));
+        spec.style.plot_insets = Some([left, top, right, bottom].map(|m| (m * k) as f64));
+        spec.style.value_steps = Some(KEYNOTE_VALUE_STEPS);
+        let (full_w, full_h) = (w + left + right, h + top + bottom);
+
         // Propagates as ChartRenderFailed, untouched: a chart we recognized
         // and could not draw is a real failure. Turning it into a warning
         // would report the deck as converted with the chart just missing.
-        let spec = charts::extract_chart_spec(&chart, grid);
-        let png = chart_render::render_chart_png(&spec, w.round() as u32, h.round() as u32)?;
-        Ok(render_image(&png, "image/png", x, y, w, h))
+        let png = chart_render::render_chart_png(&spec, (full_w * k).round() as u32, (full_h * k).round() as u32)?;
+        Ok(render_image(&png, "image/png", x - left, y - top, full_w, full_h))
     }
 }
 
@@ -1260,5 +1313,4 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(failures.is_empty(), "over {}% different: {failures:?}", MAX_DIFF * 100.0);
     }
-
 }

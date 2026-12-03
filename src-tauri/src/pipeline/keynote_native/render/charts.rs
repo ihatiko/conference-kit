@@ -1,5 +1,7 @@
-use crate::pipeline::chart_render::{ChartKind, ChartSpec};
+use crate::pipeline::chart_render::{ChartKind, ChartSpec, ChartStyle};
+use super::shapes::css_color;
 use crate::pipeline::keynote_native::schema;
+use schema::tsch::generated;
 
 /// Reads a `TSCH.ChartArchive`/`TSCH.ChartGridArchive` pair into a
 /// source-agnostic `ChartSpec`. `grid` is simply `chart.grid` — a directly
@@ -31,7 +33,7 @@ pub fn extract_chart_spec(chart: &schema::tsch::ChartArchive, grid: &schema::tsc
         .collect();
     let categories = categories.clone();
 
-    ChartSpec { kind: map_chart_kind(chart), categories, series }
+    ChartSpec { kind: map_chart_kind(chart), categories, series, style: ChartStyle::default() }
 }
 
 /// Maps `TSCH.ChartType` (see `TSCHArchives.Common.proto`) to the
@@ -53,6 +55,36 @@ fn map_chart_kind(chart: &schema::tsch::ChartArchive) -> ChartKind {
         Some(ChartType::ScatterChartType2D | ChartType::MultiDataScatterChartType2D) => ChartKind::Scatter,
         _ => ChartKind::Bar,
     }
+}
+
+/// The color Keynote paints a series of `kind` with: its fill, or for a
+/// line its stroke; the series' default fill when the kind has none.
+pub fn series_color(kind: &ChartKind, style: &generated::ChartSeriesStyleArchive) -> Option<String> {
+    let fill = |f: &Option<schema::tsd::FillArchive>| f.as_ref()?.color.as_ref().map(css_color);
+    match kind {
+        ChartKind::Bar => fill(&style.tschchartseriescolumnfill),
+        ChartKind::Area => fill(&style.tschchartseriesareafill),
+        ChartKind::Pie => fill(&style.tschchartseriespiefill),
+        ChartKind::Scatter => fill(&style.tschchartseriesscattersymbolfill),
+        ChartKind::Line => style.tschchartserieslinestroke.as_ref()?.color.as_ref().map(css_color),
+    }
+    .or_else(|| fill(&style.tschchartseriesdefaultfill))
+}
+
+/// Keynote's inter-bar and inter-set gaps, in percent of a bar's width.
+pub fn bar_gaps(style: &generated::ChartStyleArchive) -> Option<(f64, f64)> {
+    Some((
+        style.tschchartinfodefaultinterbargap? as f64,
+        style.tschchartinfodefaultintersetgap? as f64,
+    ))
+}
+
+/// Index into `ChartArchive.paragraph_styles` for the value axis' labels.
+pub fn value_label_style_index(style: &generated::ChartAxisStyleArchive) -> Option<usize> {
+    style
+        .tschchartaxisvaluelabelparagraphstyleindex
+        .or(style.tschchartaxisdefaultlabelparagraphstyleindex)
+        .and_then(|i| usize::try_from(i).ok())
 }
 
 #[cfg(test)]
@@ -168,5 +200,35 @@ mod tests {
         assert!(matches!(kind_for(ChartType::PieChartType2D), ChartKind::Pie));
         assert!(matches!(kind_for(ChartType::ScatterChartType2D), ChartKind::Scatter));
         assert!(matches!(kind_for(ChartType::ColumnChartType2D), ChartKind::Bar));
+    }
+
+    fn fill(r: f32, g: f32, b: f32) -> Option<schema::tsd::FillArchive> {
+        Some(schema::tsd::FillArchive {
+            color: Some(schema::tsp::Color { r: Some(r), g: Some(g), b: Some(b), ..Default::default() }),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn series_color_takes_the_fill_for_the_chart_kind_and_falls_back_to_the_default() {
+        let style = generated::ChartSeriesStyleArchive {
+            tschchartseriescolumnfill: fill(1.0, 0.0, 0.0),
+            tschchartseriesdefaultfill: fill(0.0, 0.0, 1.0),
+            ..Default::default()
+        };
+
+        assert_eq!(series_color(&ChartKind::Bar, &style).as_deref(), Some("rgb(255,0,0)"));
+        assert_eq!(series_color(&ChartKind::Pie, &style).as_deref(), Some("rgb(0,0,255)"));
+    }
+
+    #[test]
+    fn value_label_style_index_prefers_the_value_axis_index() {
+        let style = generated::ChartAxisStyleArchive {
+            tschchartaxisvaluelabelparagraphstyleindex: Some(5),
+            tschchartaxisdefaultlabelparagraphstyleindex: Some(3),
+            ..Default::default()
+        };
+
+        assert_eq!(value_label_style_index(&style), Some(5));
     }
 }

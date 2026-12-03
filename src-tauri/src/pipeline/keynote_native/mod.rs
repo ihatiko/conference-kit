@@ -20,6 +20,11 @@ pub mod schema {
     }
     pub mod tsch {
         include!(concat!(env!("OUT_DIR"), "/tsch.rs"));
+        /// Style properties, carried as proto2 extension 10000 on the TSCH
+        /// style archives.
+        pub mod generated {
+            include!(concat!(env!("OUT_DIR"), "/tsch.generated.rs"));
+        }
     }
     pub mod tsd {
         include!(concat!(env!("OUT_DIR"), "/tsd.rs"));

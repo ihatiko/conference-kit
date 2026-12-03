@@ -1,5 +1,5 @@
 use crate::deck::{Overlay, OverlayContent};
-use crate::pipeline::chart_render::{render_chart_png, ChartKind, ChartSpec};
+use crate::pipeline::chart_render::{render_chart_png, ChartKind, ChartSpec, ChartStyle};
 use crate::pipeline::video_overlay::{read_zip_entry_string, rel_target, slide_rel_ids, slide_size_emu};
 use crate::pipeline::PipelineError;
 use quick_xml::events::{BytesStart, Event};
@@ -144,6 +144,7 @@ fn render_bar_chart_png(categories: Vec<String>, values: Vec<f64>, width_px: u32
         kind: ChartKind::Bar,
         categories,
         series: vec![(String::new(), values)],
+        style: ChartStyle::default(),
     };
     render_chart_png(&spec, width_px, height_px).ok()
 }

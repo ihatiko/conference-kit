@@ -32,11 +32,7 @@ fn select_font(
     use usvg::fontdb::{Family, Query, Stretch, Style, Weight};
 
     let family = font.families().iter().find_map(|family| match family {
-        usvg::FontFamily::Named(name) => fontdb
-            .faces()
-            .find(|face| face.post_script_name == *name)
-            .and_then(|face| face.families.first())
-            .map(|(family, _)| family.clone()),
+        usvg::FontFamily::Named(name) => family_of(fontdb, name),
         _ => None,
     });
     let Some(family) = family else {
@@ -53,6 +49,20 @@ fn select_font(
         stretch: Stretch::Normal,
         style,
     })
+}
+
+fn family_of(fontdb: &usvg::fontdb::Database, postscript_name: &str) -> Option<String> {
+    fontdb
+        .faces()
+        .find(|face| face.post_script_name == postscript_name)
+        .and_then(|face| face.families.first())
+        .map(|(family, _)| family.clone())
+}
+
+/// The installed family behind a PostScript font name, for renderers that
+/// only take family names.
+pub fn font_family(postscript_name: &str) -> Option<String> {
+    family_of(&system_fontdb(), postscript_name)
 }
 
 fn safe_scale(target_px: f32, document_units: f32) -> f32 {

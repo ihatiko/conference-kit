@@ -1,4 +1,4 @@
-use super::shapes::SvgFragment;
+use super::shapes::{css_color, SvgFragment};
 use crate::pipeline::keynote_native::schema;
 
 fn escape_xml(s: &str) -> String {
@@ -23,10 +23,7 @@ fn style_attrs(style: Option<&schema::tswp::CharacterStylePropertiesArchive>) ->
         attrs.push_str(r#" font-style="italic""#);
     }
     if let Some(color) = &style.font_color {
-        let r = (color.r.unwrap_or(0.0) * 255.0).round() as u8;
-        let g = (color.g.unwrap_or(0.0) * 255.0).round() as u8;
-        let b = (color.b.unwrap_or(0.0) * 255.0).round() as u8;
-        attrs.push_str(&format!(r#" fill="rgb({r},{g},{b})""#));
+        attrs.push_str(&format!(r#" fill="{}""#, css_color(color)));
     }
     attrs
 }
