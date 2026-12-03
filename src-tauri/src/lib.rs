@@ -1,17 +1,19 @@
+//! presenter-kit: shows a finished talk on the audience screen while the
+//! speaker screen carries notes, the next slide and the timer.
+
 mod commands;
 mod deck;
 mod pipeline;
 mod presentation;
 mod windows;
 
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
+/// Builds the app and runs it until it quits.
+///
+/// # Errors
+/// When Tauri cannot build the app (its config or a window fails to load).
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+#[allow(clippy::print_stderr, reason = "the app has no logger: stderr is where `tauri dev` and Console show it")]
+pub fn run() -> tauri::Result<()> {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
@@ -24,7 +26,6 @@ pub fn run() {
     builder
         .manage(commands::SharedPresentation::default())
         .invoke_handler(tauri::generate_handler![
-            greet,
             commands::open_presentation,
             commands::next_slide,
             commands::prev_slide,
@@ -37,15 +38,14 @@ pub fn run() {
             commands::save_program,
             commands::load_program,
         ])
-        .build(tauri::generate_context!())
-        .expect("error while building tauri application")
+        .build(tauri::generate_context!())?
         .run(|app_handle, event| {
             // Positioning windows in `.setup()` races macOS's own window
             // construction (centering/default-size logic finishes after
             // setup() returns), silently clobbering our explicit
             // set_position/set_size calls. RunEvent::Ready fires once the
             // event loop is actually pumping, after that construction settles.
-            if let tauri::RunEvent::Ready = event {
+            if matches!(event, tauri::RunEvent::Ready) {
                 let handle = app_handle.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
@@ -55,4 +55,5 @@ pub fn run() {
                 });
             }
         });
+    Ok(())
 }

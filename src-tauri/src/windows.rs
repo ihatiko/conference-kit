@@ -6,7 +6,7 @@ use tauri::{window::Color, AppHandle, Manager, PhysicalPosition, PhysicalSize};
 // speaker.html and audience.html.
 const APP_BACKGROUND: Color = Color(16, 19, 24, 255);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
     pub name: String,
     pub x: i32,
@@ -27,7 +27,7 @@ pub struct MonitorInfo {
     pub builtin: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WindowPlan {
     DualScreen { speaker: MonitorInfo, audience: MonitorInfo },
     SingleScreen { screen: MonitorInfo },
@@ -36,28 +36,18 @@ pub enum WindowPlan {
 /// The speaker's screen is the Mac's own panel; with none (a closed lid,
 /// a desktop Mac) it is the primary display, the one at the global origin.
 /// Every other display is the room's; with several, the first in the
-/// canonical order `current_monitors` sorts into.
-pub fn choose_roles(monitors: &[MonitorInfo]) -> WindowPlan {
-    if monitors.len() < 2 {
-        let screen = monitors.first().cloned().expect("at least one monitor must exist");
-        return WindowPlan::SingleScreen { screen };
-    }
-
+/// canonical order `current_monitors` sorts into. `None` with no display.
+pub fn choose_roles(monitors: &[MonitorInfo]) -> Option<WindowPlan> {
+    let first = monitors.first()?;
     let builtin = monitors.iter().find(|m| m.builtin).or_else(|| monitors.iter().find(|m| m.x == 0 && m.y == 0));
-
-    match builtin {
-        Some(speaker) => {
-            let audience = monitors
-                .iter()
-                .find(|m| *m != speaker)
-                .expect("dual-monitor branch guarantees a second monitor");
-            WindowPlan::DualScreen { speaker: speaker.clone(), audience: audience.clone() }
-        }
-        None => WindowPlan::SingleScreen { screen: monitors[0].clone() },
-    }
+    let pair = builtin.and_then(|speaker| monitors.iter().find(|m| *m != speaker).map(|audience| (speaker, audience)));
+    Some(pair.map_or_else(
+        || WindowPlan::SingleScreen { screen: first.clone() },
+        |(speaker, audience)| WindowPlan::DualScreen { speaker: speaker.clone(), audience: audience.clone() },
+    ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -66,31 +56,31 @@ pub struct Rect {
 }
 
 /// A titled, non-fullscreen window can never cover the menu bar/Dock —
-/// macOS's constrainFrameRect silently clamps such a window's frame down to
-/// work_area when it's shown (confirmed on real hardware: using the full
+/// macOS's `constrainFrameRect` silently clamps such a window's frame down to
+/// `work_area` when it's shown (confirmed on real hardware: using the full
 /// monitor bounds here left the speaker window visibly cut off). Pulled out
 /// as a pure function specifically so this property is unit-testable without
 /// a live Tauri window — the original bug (`monitor.width`/`.height` instead
 /// of `.work_width`/`.work_height`) lived entirely in this one calculation
 /// and a real Tauri window would have silently absorbed either version.
-pub fn speaker_rect(monitor: &MonitorInfo) -> Rect {
+pub const fn speaker_rect(monitor: &MonitorInfo) -> Rect {
     Rect { x: monitor.work_x, y: monitor.work_y, width: monitor.work_width, height: monitor.work_height }
 }
 
 /// Borderless + fullscreen, so it's exempt from the work-area constraint
 /// above and can legitimately cover the whole panel — position (not size)
 /// is all that's needed since `set_fullscreen` takes care of sizing.
-pub fn audience_position(monitor: &MonitorInfo) -> (i32, i32) {
+pub const fn audience_position(monitor: &MonitorInfo) -> (i32, i32) {
     (monitor.x, monitor.y)
 }
 
 /// Rehearsal mode: both views split the one available screen's work area
 /// side by side, neither fullscreen.
-pub fn single_screen_rects(screen: &MonitorInfo) -> (Rect, Rect) {
+pub const fn single_screen_rects(screen: &MonitorInfo) -> (Rect, Rect) {
     let half_width = screen.work_width / 2;
     let speaker = Rect { x: screen.work_x, y: screen.work_y, width: half_width, height: screen.work_height };
     let audience =
-        Rect { x: screen.work_x + half_width as i32, y: screen.work_y, width: half_width, height: screen.work_height };
+        Rect { x: screen.work_x + half_width.cast_signed(), y: screen.work_y, width: half_width, height: screen.work_height };
     (speaker, audience)
 }
 
@@ -148,6 +138,7 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
 /// directly, and a monitor is matched to a display by where it sits.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code, reason = "CoreGraphics is a C API")]
+#[allow(clippy::cast_possible_truncation, reason = "a rounded display origin in points is far inside i32")]
 fn builtin_display_origins() -> Vec<(i32, i32)> {
     #[repr(C)]
     struct CGRect {
@@ -162,10 +153,11 @@ fn builtin_display_origins() -> Vec<(i32, i32)> {
         fn CGDisplayIsBuiltin(display: u32) -> u32;
         fn CGDisplayBounds(display: u32) -> CGRect;
     }
-    let mut displays = [0u32; 32];
+    const MAX_DISPLAYS: u32 = 32;
+    let mut displays = [0u32; MAX_DISPLAYS as usize];
     let mut count = 0u32;
     // SAFETY: the buffer holds `max` ids and CoreGraphics writes at most that many.
-    if unsafe { CGGetActiveDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) } != 0 {
+    if unsafe { CGGetActiveDisplayList(MAX_DISPLAYS, displays.as_mut_ptr(), &raw mut count) } != 0 {
         return Vec::new();
     }
     displays[..count as usize]
@@ -185,6 +177,7 @@ fn builtin_display_origins() -> Vec<(i32, i32)> {
     Vec::new()
 }
 
+#[allow(clippy::cast_possible_truncation, reason = "a rounded display origin in points is far inside i32")]
 fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
     // gone while the app quits: no displays to place anything on
     let Some(window) = app.get_webview_window("speaker") else { return Ok(Vec::new()) };
@@ -202,7 +195,7 @@ fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
             work_width: m.work_area().size.width,
             work_height: m.work_area().size.height,
             builtin: builtin_display_origins()
-                .contains(&((m.position().x as f64 / m.scale_factor()).round() as i32, (m.position().y as f64 / m.scale_factor()).round() as i32)),
+                .contains(&((f64::from(m.position().x) / m.scale_factor()).round() as i32, (f64::from(m.position().y) / m.scale_factor()).round() as i32)),
         })
         .collect();
     // available_monitors() doesn't guarantee stable ordering across calls.
@@ -245,21 +238,22 @@ pub fn watch_for_display_changes(app: AppHandle) {
             let new_topology = topology(&monitors);
             if new_topology != last_topology || !placed {
                 placed = true;
-                let plan = choose_roles(&monitors);
-                let _ = apply_plan(&app, &plan);
+                if let Some(plan) = choose_roles(&monitors) {
+                    let _ = apply_plan(&app, &plan);
+                }
                 last_topology = new_topology;
             }
         }
     });
 }
 
+#[allow(clippy::print_stderr, reason = "the app has no logger: stderr is where `tauri dev` and Console show it")]
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let monitors = current_monitors(app)?;
     eprintln!("[presenter-kit] detected monitors: {monitors:?}");
     // With no display reported yet, the watcher places the windows once
     // one appears.
-    if !monitors.is_empty() {
-        let plan = choose_roles(&monitors);
+    if let Some(plan) = choose_roles(&monitors) {
         eprintln!("[presenter-kit] chosen plan: {plan:?}");
         apply_plan(app, &plan)?;
     }
@@ -268,6 +262,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "the team test standard: every test returns Result")]
 mod tests {
     use super::*;
 
@@ -336,7 +331,7 @@ mod tests {
     #[test]
     fn test_single_monitor_is_rehearsal_mode() -> Result<(), Box<dyn std::error::Error>> {
         let m = monitor("Built-in Retina Display", 0, 0, 1512, 982);
-        let plan = choose_roles(std::slice::from_ref(&m));
+        let plan = choose_roles(std::slice::from_ref(&m)).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(plan, WindowPlan::SingleScreen { screen: m });
         Ok(())
     }
@@ -345,7 +340,7 @@ mod tests {
     fn test_builtin_plus_external_assigns_roles_correctly() -> Result<(), Box<dyn std::error::Error>> {
         let builtin = monitor("Built-in Retina Display", 0, 0, 1512, 982);
         let external = monitor("DELL U2720Q", 1512, 0, 3840, 2160);
-        let plan = choose_roles(&[builtin.clone(), external.clone()]);
+        let plan = choose_roles(&[builtin.clone(), external.clone()]).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(
             plan,
             WindowPlan::DualScreen { speaker: builtin, audience: external }
@@ -357,7 +352,7 @@ mod tests {
     fn test_order_of_monitors_in_the_list_does_not_matter() -> Result<(), Box<dyn std::error::Error>> {
         let builtin = monitor("Built-in Retina Display", 0, 0, 1512, 982);
         let external = monitor("DELL U2720Q", 1512, 0, 3840, 2160);
-        let plan = choose_roles(&[external.clone(), builtin.clone()]);
+        let plan = choose_roles(&[external.clone(), builtin.clone()]).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(
             plan,
             WindowPlan::DualScreen { speaker: builtin, audience: external }
@@ -373,7 +368,7 @@ mod tests {
         // when both signals are absent.
         let a = monitor("DELL U2720Q", 100, 100, 3840, 2160);
         let b = monitor("LG UltraFine", 4000, 100, 2560, 1440);
-        let plan = choose_roles(&[a.clone(), b]);
+        let plan = choose_roles(&[a.clone(), b]).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(plan, WindowPlan::SingleScreen { screen: a });
         Ok(())
     }
@@ -392,7 +387,7 @@ mod tests {
         // single-screen fallback.
         let a = monitor("DELL U2720Q", 0, 0, 3840, 2160);
         let b = monitor("LG UltraFine", 3840, 0, 2560, 1440);
-        let plan = choose_roles(&[a.clone(), b.clone()]);
+        let plan = choose_roles(&[a.clone(), b.clone()]).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(plan, WindowPlan::DualScreen { speaker: a, audience: b });
         Ok(())
     }
@@ -401,7 +396,7 @@ mod tests {
     fn test_the_macs_own_panel_is_the_speakers_even_when_the_projector_is_primary() -> Result<(), Box<dyn std::error::Error>> {
         let projector = monitor("Monitor #17122", 0, 0, 1920, 1080);
         let panel = MonitorInfo { builtin: true, ..monitor("Monitor #41055", 1920, 0, 1512, 982) };
-        let plan = choose_roles(&[projector.clone(), panel.clone()]);
+        let plan = choose_roles(&[projector.clone(), panel.clone()]).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(plan, WindowPlan::DualScreen { speaker: panel, audience: projector });
         Ok(())
     }
@@ -417,7 +412,7 @@ mod tests {
         let builtin = monitor("Monitor #41055", 0, 0, 3456, 2234);
         let external_1 = monitor("Monitor #17122", 965, -1440, 2560, 1440);
         let external_2 = monitor("Monitor #17122", -1595, -1440, 2560, 1440);
-        let plan = choose_roles(&[builtin.clone(), external_1.clone(), external_2]);
+        let plan = choose_roles(&[builtin.clone(), external_1.clone(), external_2]).ok_or("no plan for a non-empty monitor list")?;
         assert_eq!(
             plan,
             WindowPlan::DualScreen { speaker: builtin, audience: external_1 }

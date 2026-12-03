@@ -51,19 +51,19 @@ impl PresentationState {
         }
     }
 
-    pub fn deck_id(&self) -> u64 {
+    pub const fn deck_id(&self) -> u64 {
         self.deck_id
     }
 
-    pub fn current_index(&self) -> usize {
+    pub const fn current_index(&self) -> usize {
         self.current
     }
 
-    pub fn current_frame(&self) -> usize {
+    pub const fn current_frame(&self) -> usize {
         self.current_frame
     }
 
-    pub fn slide_count(&self) -> usize {
+    pub const fn slide_count(&self) -> usize {
         self.deck.slides.len()
     }
 
@@ -96,7 +96,7 @@ impl PresentationState {
         }
     }
 
-    pub fn go_to(&mut self, index: usize) -> bool {
+    pub const fn go_to(&mut self, index: usize) -> bool {
         if index < self.deck.slides.len() {
             self.current = index;
             self.current_frame = 0;
@@ -120,7 +120,7 @@ impl PresentationState {
         self.start_timer_at(self.clock_origin.elapsed());
     }
 
-    fn start_timer_at(&mut self, now: Duration) {
+    const fn start_timer_at(&mut self, now: Duration) {
         if self.timer_started_at.is_none() {
             self.timer_started_at = Some(now);
         }
@@ -137,13 +137,13 @@ impl PresentationState {
         if self.qa_started_at.is_some() {
             return;
         }
-        let talk_elapsed = self.timer_started_at.map(|t| now.saturating_sub(t).as_secs()).unwrap_or(0);
+        let talk_elapsed = self.timer_started_at.map_or(0, |t| now.saturating_sub(t).as_secs());
         let overtime = talk_elapsed.saturating_sub(self.talk_duration_secs);
         self.qa_budget_secs = Some(self.qa_duration_secs.saturating_sub(overtime));
         self.qa_started_at = Some(now);
     }
 
-    pub fn timer_phase(&self) -> TimerPhase {
+    pub const fn timer_phase(&self) -> TimerPhase {
         if self.qa_started_at.is_some() {
             TimerPhase::Qa
         } else if self.timer_started_at.is_some() {
@@ -203,6 +203,7 @@ fn frame_count(slide: &Slide) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "the team test standard: every test returns Result")]
 mod tests {
     use super::*;
     use crate::deck::SlideContent;
