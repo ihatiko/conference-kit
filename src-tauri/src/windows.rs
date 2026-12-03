@@ -100,8 +100,10 @@ pub fn single_screen_rects(screen: &MonitorInfo) -> (Rect, Rect) {
 // logical pixels differ by the scale factor — mixing them would misplace or
 // mis-size windows on any HiDPI screen, which is most Macs.
 pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
-    let speaker = app.get_webview_window("speaker").expect("speaker window must exist");
-    let audience = app.get_webview_window("audience").expect("audience window must exist");
+    // both are gone while the app quits
+    let (Some(speaker), Some(audience)) = (app.get_webview_window("speaker"), app.get_webview_window("audience")) else {
+        return Ok(());
+    };
 
     match plan {
         WindowPlan::DualScreen { speaker: speaker_monitor, audience: audience_monitor } => {
@@ -182,7 +184,8 @@ fn builtin_display_origins() -> Vec<(i32, i32)> {
 }
 
 fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
-    let window = app.get_webview_window("speaker").expect("speaker window must exist");
+    // gone while the app quits: no displays to place anything on
+    let Some(window) = app.get_webview_window("speaker") else { return Ok(Vec::new()) };
     let mut monitors: Vec<MonitorInfo> = window
         .available_monitors()?
         .into_iter()
