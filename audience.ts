@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { renderSlideInto } from "./src/shared/render-slide";
 import type { SlideChangedPayload, SlideLike } from "./src/shared/types";
 
@@ -42,6 +43,20 @@ function showSlide(slide: SlideLike, frame: number): void {
   renderSlideInto(stage, slide, frame);
 }
 
+let currentIndex = 0;
+let currentPage: number | null = null;
+
+// The projector's copy of a live HTML deck is the one whose clicks count:
+// the app's next/prev step through a page's clicks before leaving it.
+stage.addEventListener("web-clicks", (event) => {
+  const { page, clicks } = (event as CustomEvent<{ page: number; clicks: number }>).detail;
+  // a late report from the page just left must not land on the new slide
+  if (page === currentPage) void invoke("set_web_clicks", { index: currentIndex, clicks });
+});
+
 listen<SlideChangedPayload>("slide-changed", (event) => {
+  currentIndex = event.payload.current_index;
+  const { content } = event.payload.current;
+  currentPage = content.kind === "Web" ? content.page : null;
   showSlide(event.payload.current, event.payload.current_frame);
 });

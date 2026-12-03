@@ -194,7 +194,7 @@ mod tests {
                         "the leaking global `*`/`body` reset rules must never reach app-rendered markup"
                     );
                 }
-                SlideContent::Image { .. } | SlideContent::ImageFrames { .. } => {
+                SlideContent::Image { .. } | SlideContent::ImageFrames { .. } | SlideContent::Web { .. } => {
                     panic!("pptx slides must render as Html, not as images")
                 }
             }

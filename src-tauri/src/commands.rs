@@ -37,6 +37,8 @@ fn thumbnail_slide(slide: &Slide) -> Slide {
                 thumb.content = SlideContent::ImageFrames { base64_pngs: vec![small] };
             }
         }
+        // already tiny: the page itself lives in the deck's HTML
+        SlideContent::Web { .. } => {}
     }
     thumb
 }
@@ -204,6 +206,23 @@ pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation
     let p = payload(s);
     emit_slide_changed(&app, &p)?;
     Ok(p)
+}
+
+/// The open live HTML deck's whole document, as raw bytes: each window
+/// fetches it once instead of it riding along in every slide-changed.
+#[tauri::command]
+pub fn web_deck_html(state: State<SharedPresentation>) -> Result<tauri::ipc::Response, String> {
+    let guard = state.lock().unwrap();
+    let s = guard.as_ref().ok_or("no presentation open")?;
+    let html = s.web_html().ok_or("the open presentation is not an HTML deck")?;
+    Ok(tauri::ipc::Response::new(html.as_bytes().to_vec()))
+}
+
+#[tauri::command]
+pub fn set_web_clicks(index: usize, clicks: u32, state: State<SharedPresentation>) -> Result<(), String> {
+    let mut guard = state.lock().unwrap();
+    guard.as_mut().ok_or("no presentation open")?.set_web_clicks(index, clicks);
+    Ok(())
 }
 
 #[tauri::command]

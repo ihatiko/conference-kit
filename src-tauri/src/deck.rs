@@ -9,6 +9,12 @@ pub enum SlideContent {
     /// the slide before any build-in runs, the last frame is the fully built
     /// slide. Always non-empty — a slide with no builds is a single frame.
     ImageFrames { base64_pngs: Vec<String> },
+    /// Page `page` (1-based) of a live HTML deck (Slidev), shown in the
+    /// window's WebView rather than as pixels. Its build steps are Slidev's
+    /// clicks: frame `k` is `clicks = k`. `clicks` is only known once the
+    /// page is mounted, so it starts at 0 and the audience window reports
+    /// it. `deck` tells one opened HTML deck from the next.
+    Web { deck: u32, page: u32, title: String, clicks: u32 },
 }
 
 /// A real piece of content (video or a redrawn chart) composited on top of
@@ -44,4 +50,8 @@ pub struct Slide {
 #[derive(Debug, Clone, Serialize)]
 pub struct Deck {
     pub slides: Vec<Slide>,
+    /// The whole HTML of a live HTML deck, handed to each window once
+    /// instead of riding along in every slide.
+    #[serde(skip)]
+    pub web_html: Option<String>,
 }

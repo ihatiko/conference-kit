@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderSlideInto } from "./render-slide";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import type { SlideLike } from "./types";
 
 describe("renderSlideInto", () => {
@@ -159,5 +161,46 @@ describe("renderSlideInto", () => {
     expect(images.length).toBe(1);
     expect(images[0].src).toBe("data:image/png;base64,BBBB");
     expect(images[0].style.position).toBe("absolute");
+  });
+
+  const webPage = (page: number): SlideLike => ({
+    content: { kind: "Web", deck: 1, page, title: `Page ${page}`, clicks: 0 },
+    notes: null,
+    is_probably_notes_export: false,
+    overlays: [],
+  });
+
+  it("keeps one running copy of a live deck per container across slide changes", () => {
+    const container = document.createElement("div");
+
+    renderSlideInto(container, webPage(1));
+    const frame = container.querySelector("iframe");
+    container.appendChild(document.createElement("span")); // e.g. a number badge
+    renderSlideInto(container, webPage(2), 1);
+
+    expect(frame).not.toBeNull();
+    expect(container.querySelector("iframe")).toBe(frame);
+    expect(container.children).toHaveLength(1);
+    expect(frame?.tabIndex).toBe(-1);
+  });
+
+  it("draws a live page as a title card where it is not live", () => {
+    const container = document.createElement("div");
+
+    renderSlideInto(container, webPage(3), 0, false);
+
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.textContent).toBe("Page 3");
+  });
+
+  it("drops the running deck when the container switches to another kind of slide", () => {
+    const container = document.createElement("div");
+    renderSlideInto(container, webPage(1));
+
+    renderSlideInto(container, { ...webPage(1), content: { kind: "Image", base64_png: "AAAA" } });
+    renderSlideInto(container, webPage(1));
+
+    expect(container.querySelectorAll("iframe")).toHaveLength(1);
+    expect(container.querySelector("img")).toBeNull();
   });
 });

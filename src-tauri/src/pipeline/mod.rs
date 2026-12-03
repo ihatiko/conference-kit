@@ -4,6 +4,7 @@ use crate::deck::Deck;
 
 pub mod chart_overlay;
 pub mod chart_render;
+pub mod html;
 pub mod keynote;
 pub mod keynote_native;
 pub mod notes;
@@ -16,6 +17,7 @@ pub enum Format {
     Pdf,
     Pptx,
     Key,
+    Html,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +38,8 @@ pub enum PipelineError {
     KeynoteSchemaUnrecognized(String),
     #[error("keynote slide rendering failed: {0}")]
     KeynoteRenderFailed(String),
+    #[error("unsupported HTML: {0}")]
+    UnsupportedHtml(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -51,6 +55,7 @@ pub fn detect_format(path: &Path) -> Result<Format, PipelineError> {
         "pdf" => Ok(Format::Pdf),
         "pptx" | "pptm" => Ok(Format::Pptx),
         "key" => Ok(Format::Key),
+        "html" | "htm" => Ok(Format::Html),
         other => Err(PipelineError::UnsupportedExtension(other.to_string())),
     }
 }
@@ -73,6 +78,7 @@ fn should_fall_back_to_keynote_app(err: &PipelineError) -> bool {
 }
 
 pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
+    let mut web_html = None;
     let slides = match detect_format(path)? {
         Format::Pdf => pdf::render_pdf(path)?,
         Format::Pptx => pptx::render_pptx(path)?,
@@ -87,8 +93,13 @@ pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
             }
             Err(other) => return Err(other),
         },
+        Format::Html => {
+            let (slides, html) = html::render_html(path)?;
+            web_html = Some(html);
+            slides
+        }
     };
-    Ok(Deck { slides })
+    Ok(Deck { slides, web_html })
 }
 
 #[cfg(test)]
@@ -104,6 +115,12 @@ mod tests {
     fn detects_pptx_and_pptm() {
         assert_eq!(detect_format(Path::new("talk.pptx")).unwrap(), Format::Pptx);
         assert_eq!(detect_format(Path::new("talk.pptm")).unwrap(), Format::Pptx);
+    }
+
+    #[test]
+    fn detects_html() {
+        assert_eq!(detect_format(Path::new("talk.html")).unwrap(), Format::Html);
+        assert_eq!(detect_format(Path::new("talk.HTM")).unwrap(), Format::Html);
     }
 
     #[test]

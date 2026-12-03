@@ -74,7 +74,7 @@ function renderThumbnails(currentIndex: number) {
     // Must be attached to the DOM before renderSlideInto measures it for
     // pptx scaling (clientWidth/offsetWidth are 0 on a detached element).
     thumbnailsEl.appendChild(thumb);
-    renderSlideInto(thumb, slide);
+    renderSlideInto(thumb, slide, 0, false);
     addSlideNumberBadge(thumb, i + 1, "slide-number-badge");
     thumb.addEventListener("click", () => {
       void invoke("go_to_slide", { index: i });

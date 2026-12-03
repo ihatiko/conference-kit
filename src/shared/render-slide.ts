@@ -1,4 +1,5 @@
-import type { Overlay, SlideLike } from "./types";
+import { invoke } from "@tauri-apps/api/core";
+import type { Overlay, SlideContent, SlideLike } from "./types";
 
 // One ResizeObserver per container that currently holds pptx markup, so a
 // later renderSlideInto() call into the same container (a new slide, or the
@@ -14,11 +15,23 @@ const resizeObservers = new WeakMap<HTMLElement, ResizeObserver>();
 export function disposeSlideRender(container: HTMLElement): void {
   resizeObservers.get(container)?.disconnect();
   resizeObservers.delete(container);
+  webViews.delete(container);
 }
 
-export function renderSlideInto(container: HTMLElement, slide: SlideLike | null, frameIndex = 0): void {
+/**
+ * `live: false` is for postage-stamp places (the thumbnail rail): a live
+ * HTML page is drawn there as a title card instead of a whole running copy
+ * of the deck per thumbnail.
+ */
+export function renderSlideInto(container: HTMLElement, slide: SlideLike | null, frameIndex = 0, live = true): void {
   resizeObservers.get(container)?.disconnect();
   resizeObservers.delete(container);
+
+  if (slide?.content.kind === "Web" && live) {
+    renderWebPage(container, slide.content, frameIndex);
+    return;
+  }
+  webViews.delete(container);
 
   container.innerHTML = "";
   if (!slide) return;
@@ -39,6 +52,11 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null,
     img.style.height = "100%";
     img.style.objectFit = "contain";
     container.appendChild(img);
+  } else if (slide.content.kind === "Web") {
+    const card = document.createElement("div");
+    card.className = "web-title-card";
+    card.textContent = slide.content.title;
+    container.appendChild(card);
   } else {
     // pptx2html-core output is self-contained HTML for one slide; build-step
     // click handling inside it is intentionally not wired to app navigation.
@@ -186,4 +204,98 @@ function revealClickGatedElements(container: HTMLElement): void {
       if (el.style.visibility === "hidden") el.style.visibility = "visible";
       if (el.style.display === "none") el.style.display = "";
     });
+}
+
+// ---- Live HTML decks (Slidev) ----------------------------------------------
+// Spec: docs/superpowers/specs/2026-12-03-html-decks-design.md
+
+type WebContent = Extract<SlideContent, { kind: "Web" }>;
+
+interface SlidevNav {
+  go(page: number, clicks?: number): unknown;
+  currentSlideNo: number;
+  clicks: number;
+  clicksTotal: number;
+}
+
+interface WebView {
+  deck: number;
+  frame: HTMLIFrameElement;
+  target: { page: number; clicks: number };
+  reported: string | null;
+}
+
+// One persistent iframe per place a live deck is shown: changing slides
+// navigates inside the running deck instead of reloading 9 MB of app.
+const webViews = new WeakMap<HTMLElement, WebView>();
+
+let deckDocument: { deck: number; url: Promise<string> } | null = null;
+
+// The deck's HTML is fetched once per opened deck and per window, and shown
+// from a Blob URL: a blob document shares this window's origin, so the app
+// can reach Slidev's navigation inside it.
+function deckUrl(deck: number): Promise<string> {
+  if (deckDocument?.deck !== deck) {
+    void deckDocument?.url.then(URL.revokeObjectURL);
+    const url = invoke<ArrayBuffer>("web_deck_html").then((bytes) =>
+      URL.createObjectURL(new Blob([bytes], { type: "text/html" })),
+    );
+    deckDocument = { deck, url };
+  }
+  return deckDocument.url;
+}
+
+function renderWebPage(container: HTMLElement, content: WebContent, clicks: number): void {
+  let view = webViews.get(container);
+  if (!view || view.deck !== content.deck || !container.contains(view.frame)) {
+    container.innerHTML = "";
+    const frame = document.createElement("iframe");
+    frame.className = "web-deck";
+    frame.title = content.title;
+    // The app owns navigation: Slidev must never take keys or clicks and
+    // move on its own, out of step with the other window.
+    frame.tabIndex = -1;
+    frame.style.cssText = "width:100%;height:100%;border:0;display:block;pointer-events:none;background:#000";
+    container.appendChild(frame);
+    view = { deck: content.deck, frame, target: { page: content.page, clicks }, reported: null };
+    webViews.set(container, view);
+    const opened = view;
+    void deckUrl(content.deck).then((url) => {
+      frame.src = `${url}#/${content.page}`;
+      followTarget(container, opened);
+    });
+  } else {
+    // keep the running deck, drop whatever else was added around it (badges)
+    Array.from(container.children).forEach((child) => child !== view!.frame && child.remove());
+    view.target = { page: content.page, clicks };
+  }
+}
+
+function slidevNav(frame: HTMLIFrameElement): SlidevNav | null {
+  const root = frame.contentDocument?.querySelector("#app") as (Element & { __vue_app__?: any }) | null;
+  return root?.__vue_app__?._context?.provides?.["$$slidev-context"]?.nav ?? null;
+}
+
+// Moves the deck to the view's latest target whenever it is not there, and
+// tells the container how many clicks the shown page has — again whenever
+// that changes, since a page's clicks register while it mounts.
+function followTarget(container: HTMLElement, view: WebView): void {
+  const tick = () => {
+    if (webViews.get(container) !== view) return; // replaced or disposed
+    const nav = slidevNav(view.frame);
+    if (nav) {
+      const { page, clicks } = view.target;
+      // Slidev clamps clicks to the page's total; asking for more must not
+      // re-navigate forever
+      const wanted = Math.min(clicks, nav.clicksTotal);
+      if (nav.currentSlideNo !== page || nav.clicks !== wanted) {
+        nav.go(page, wanted);
+      } else if (view.reported !== `${page}/${nav.clicksTotal}`) {
+        view.reported = `${page}/${nav.clicksTotal}`;
+        container.dispatchEvent(new CustomEvent("web-clicks", { detail: { page, clicks: nav.clicksTotal } }));
+      }
+    }
+    setTimeout(tick, 50);
+  };
+  tick();
 }

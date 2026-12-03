@@ -1,7 +1,8 @@
 export type SlideContent =
   | { kind: "Image"; base64_png: string }
   | { kind: "Html"; markup: string }
-  | { kind: "ImageFrames"; base64_pngs: string[] };
+  | { kind: "ImageFrames"; base64_pngs: string[] }
+  | { kind: "Web"; deck: number; page: number; title: string; clicks: number };
 
 export type OverlayContent =
   | { kind: "Video"; mime: string; base64_data: string }

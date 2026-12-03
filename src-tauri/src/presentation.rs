@@ -161,11 +161,27 @@ impl PresentationState {
     pub fn deck_slides(&self) -> &[Slide] {
         &self.deck.slides
     }
+
+    pub fn web_html(&self) -> Option<&str> {
+        self.deck.web_html.as_deref()
+    }
+
+    /// Records how many clicks a live HTML page has, once a window that
+    /// mounted it knows. Ignored for any other kind of slide.
+    pub fn set_web_clicks(&mut self, index: usize, total: u32) {
+        if let Some(SlideContent::Web { clicks, .. }) = self.deck.slides.get_mut(index).map(|s| &mut s.content) {
+            *clicks = total;
+            if index == self.current {
+                self.current_frame = self.current_frame.min(total as usize);
+            }
+        }
+    }
 }
 
 fn frame_count(slide: &Slide) -> usize {
     match &slide.content {
         SlideContent::ImageFrames { base64_pngs } => base64_pngs.len().max(1),
+        SlideContent::Web { clicks, .. } => *clicks as usize + 1,
         _ => 1,
     }
 }
@@ -177,6 +193,7 @@ mod tests {
 
     fn deck_with_a_two_frame_slide() -> Deck {
         Deck {
+            web_html: None,
             slides: vec![
                 Slide {
                     content: SlideContent::ImageFrames { base64_pngs: vec!["f0".into(), "f1".into()] },
@@ -219,6 +236,51 @@ mod tests {
         assert_eq!((state.current_index(), state.current_frame()), (0, 1), "back onto slide 0's last frame, not frame 0");
     }
 
+    fn web_deck(pages: u32) -> Deck {
+        Deck {
+            web_html: Some("<html></html>".into()),
+            slides: (1..=pages)
+                .map(|page| Slide {
+                    content: SlideContent::Web { deck: 1, page, title: String::new(), clicks: 0 },
+                    notes: None,
+                    is_probably_notes_export: false,
+                    overlays: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn next_steps_through_a_live_pages_reported_clicks_before_leaving_it() {
+        let mut state = PresentationState::new(web_deck(2), 0, 0);
+        state.set_web_clicks(0, 2);
+
+        let steps: Vec<_> = (0..3).map(|_| { state.next(); (state.current_index(), state.current_frame()) }).collect();
+
+        assert_eq!(steps, [(0, 1), (0, 2), (1, 0)]);
+    }
+
+    #[test]
+    fn a_live_page_with_unreported_clicks_is_a_single_step() {
+        let mut state = PresentationState::new(web_deck(2), 0, 0);
+
+        state.next();
+
+        assert_eq!((state.current_index(), state.current_frame()), (1, 0));
+    }
+
+    #[test]
+    fn fewer_clicks_reported_for_the_current_page_pull_its_frame_back() {
+        let mut state = PresentationState::new(web_deck(1), 0, 0);
+        state.set_web_clicks(0, 3);
+        state.next();
+        state.next();
+
+        state.set_web_clicks(0, 1);
+
+        assert_eq!(state.current_frame(), 1);
+    }
+
     #[test]
     fn go_to_resets_the_frame_to_zero() {
         let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
@@ -232,6 +294,7 @@ mod tests {
 
     fn deck_of(n: usize) -> Deck {
         Deck {
+            web_html: None,
             slides: (0..n)
                 .map(|i| Slide {
                     content: SlideContent::Html { markup: format!("<p>{i}</p>") },

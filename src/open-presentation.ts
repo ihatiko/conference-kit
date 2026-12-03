@@ -28,6 +28,9 @@ export function pipelineErrorToUserMessage(rawError: string): string {
   if (rawError.startsWith("Keynote export failed")) {
     return "Keynote не смог экспортировать файл. Экспортируйте его в PPTX вручную и откройте результат.";
   }
+  if (rawError.startsWith("unsupported HTML")) {
+    return "Этот HTML не похож на экспорт Slidev. Поддерживаются однофайловые HTML-экспорты Slidev.";
+  }
   return `Не удалось открыть файл: ${rawError}`;
 }
 
@@ -71,7 +74,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; pat
       const path = await open({
         multiple: false,
         title: "Открыть презентацию",
-        filters: [{ name: "Presentations", extensions: ["pdf", "pptx", "pptm", "key"] }],
+        filters: [{ name: "Presentations", extensions: ["pdf", "pptx", "pptm", "key", "html", "htm"] }],
       });
       if (!path || Array.isArray(path)) return;
       chosenPath = path;
