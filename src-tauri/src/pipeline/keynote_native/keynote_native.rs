@@ -6,6 +6,7 @@ use super::render::text::{font_width, render_text_block, split_into_runs, Align,
 use super::render::{builds, charts, rasterize, tables};
 use super::{schema, slide_tree};
 use schema::tsch::generated;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::deck::{Slide, SlideContent};
 use crate::pipeline::chart_render;
 use crate::pipeline::PipelineError;
@@ -126,8 +127,7 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
     let px_width = target_width_px;
     let px_height = (target_width_px as f32 * height / width).round().max(1.0) as u32;
 
-    let mut slides = Vec::with_capacity(nodes.len());
-    for node in &nodes {
+    let render_slide = |node: &slide_tree::SlideNode| -> Result<Slide, PipelineError> {
         let frame_sets = builds::frames(&archive, node);
         let mut base64_pngs = Vec::with_capacity(frame_sets.len());
         let background = renderer.background(node)?;
@@ -140,16 +140,42 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
             let png = rasterize::rasterize(&svg, px_width, px_height)?;
             base64_pngs.push(STANDARD.encode(png));
         }
-
-        slides.push(Slide {
+        Ok(Slide {
             content: SlideContent::ImageFrames { base64_pngs },
             notes: slide_tree::resolve_note_text(&archive, node.note_ref),
             is_probably_notes_export: false,
             overlays: Vec::new(),
-        });
-    }
+        })
+    };
+    in_parallel(&nodes, render_slide).into_iter().collect()
+}
 
-    Ok(slides)
+/// `work` over every item on all cores, results in the items' order. Workers
+/// pull the next index from a shared counter, so a few heavy slides do not
+/// leave the other cores idle.
+fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(index) else { return mine };
+                        mine.push((index, work(item)));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 struct Renderer<'a> {
@@ -1299,6 +1325,19 @@ mod tests {
         let second = svg.find(r#"x="2""#).unwrap();
         let third = svg.find(r#"x="3""#).unwrap();
         assert!(first < second && second < third, "drawables must paint back-to-front: {svg}");
+    }
+
+    #[test]
+    fn in_parallel_keeps_the_items_order() {
+        let items: Vec<u64> = (0..100).collect();
+
+        let squares = in_parallel(&items, |n| {
+            // uneven work, so workers finish out of order
+            std::thread::sleep(std::time::Duration::from_micros(100 - n));
+            n * n
+        });
+
+        assert_eq!(squares, items.iter().map(|n| n * n).collect::<Vec<_>>());
     }
 
     #[test]

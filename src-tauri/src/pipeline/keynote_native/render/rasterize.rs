@@ -153,15 +153,50 @@ pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, Pipeline
         &mut pixmap.as_mut(),
     );
 
-    pixmap
-        .encode_png()
-        .map_err(|e| PipelineError::KeynoteRenderFailed(format!("PNG encode failed: {e}")))
+    fast_png(pixmap)
+}
+
+/// The pixmap as a PNG at the fastest compression: default-level deflate
+/// was over half of the time it takes to open a deck, and these PNGs only
+/// ever live in memory. tiny-skia keeps premultiplied pixels; PNG wants
+/// straight alpha, so they are demultiplied first, as `encode_png` does.
+fn fast_png(pixmap: resvg::tiny_skia::Pixmap) -> Result<Vec<u8>, PipelineError> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let mut rgba = pixmap.take();
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = pixel[3] as u32;
+        if alpha != 0 && alpha != 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| PipelineError::KeynoteRenderFailed(format!("PNG encode failed: {e}")))?;
+    Ok(png)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::ImageDecoder;
+
+    #[test]
+    fn fast_png_keeps_straight_alpha_colours() {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
+        // 50% opaque pure red, premultiplied: (128, 0, 0, 128)
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 128));
+
+        let png = fast_png(pixmap).unwrap();
+
+        let pixel = image::load_from_memory(&png).unwrap().to_rgba8().get_pixel(0, 0).0;
+        assert_eq!(pixel, [255, 0, 0, 128]);
+    }
 
     #[test]
     fn text_width_grows_with_the_text_and_the_size() {
