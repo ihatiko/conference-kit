@@ -11,6 +11,7 @@ pub fn render_image(image_bytes: &[u8], mime: &str, x: f32, y: f32, w: f32, h: f
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
 

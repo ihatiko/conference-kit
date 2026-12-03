@@ -92,6 +92,7 @@ pub fn frames(archive: &Archive, node: &SlideNode) -> Vec<HashSet<u64>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
     use crate::pipeline::keynote_native::archive::RawMessage;

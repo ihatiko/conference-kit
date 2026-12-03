@@ -168,6 +168,7 @@ pub fn resolve_note_text(archive: &Archive, note_ref: Option<u64>) -> Option<Str
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
     use crate::pipeline::keynote_native::archive::RawMessage;
