@@ -981,6 +981,20 @@ mod tests {
         assert_eq!(slides[0].notes.as_deref(), Some("Первая заметка\nвторая строка"));
     }
 
+    /// Built from a pptx with two click-triggered "Appear" effects that
+    /// Keynote.app imported and saved: one frame before any build, one per step.
+    #[test]
+    fn a_real_keynote_build_renders_one_distinct_frame_per_step() {
+        let slides = render_at_width(&fixture("two-step-build"), TEST_WIDTH_PX).unwrap();
+
+        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
+            panic!("native Keynote slides must render as ImageFrames");
+        };
+        assert_eq!(base64_pngs.len(), 3);
+        assert_ne!(base64_pngs[0], base64_pngs[1]);
+        assert_ne!(base64_pngs[1], base64_pngs[2]);
+    }
+
     /// Share of pixels that differ visibly (summed RGBA delta over 30, which
     /// absorbs antialiasing differences between the two rasterizers).
     fn pixel_diff_ratio(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
@@ -1047,4 +1061,5 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(failures.is_empty(), "over {}% different: {failures:?}", MAX_DIFF * 100.0);
     }
+
 }

@@ -24,16 +24,16 @@ use std::collections::HashSet;
 /// mapping lived there was wrong; it's a `KN` message, in the same file
 /// `BuildChunkArchive` already comes from.
 ///
-/// Lookup mirrors `slide_tree::resolve_note_text`'s established pattern:
-/// find the message by identifier and attempt to decode it as the expected
-/// type, ignoring `message_type` (its exact numeric id was not looked up —
-/// unnecessary, since `RawMessage` identifiers are unique across the
-/// archive and a decode failure/mismatch already yields `None`).
+/// `KN.BuildArchive`'s `message_type`, per `dunhamsteve/iwork`'s
+/// `index/keynote.go`; checked because protobuf decodes almost any payload
+/// as almost any message, so an identifier match alone proves nothing.
+const BUILD_ARCHIVE_MESSAGE_TYPE: u32 = 8;
+
 fn resolve_build_drawable(archive: &Archive, build_ref: u64) -> Option<u64> {
     archive
         .messages
         .iter()
-        .find(|m| m.identifier == build_ref)
+        .find(|m| m.identifier == build_ref && m.message_type == BUILD_ARCHIVE_MESSAGE_TYPE)
         .and_then(|m| schema::kn::BuildArchive::decode(m.payload.as_slice()).ok())
         .map(|b| b.drawable.identifier)
 }
@@ -47,7 +47,7 @@ fn resolve_build_drawable(archive: &Archive, build_ref: u64) -> Option<u64> {
 /// its `build_ref` up in the archive as a `KN.BuildArchive` message (see
 /// `resolve_build_drawable` above) — `SlideNode`'s own fields (extracted by
 /// Task 3) don't carry that mapping, only the `TSP.Reference` identifiers.
-/// So, like `slide_tree::resolve_note_text`, this takes the `Archive`
+/// So this takes the `Archive`
 /// alongside the node rather than only the node, deviating from the
 /// brief's originally sketched `fn frames(node) -> ...` signature.
 ///
@@ -95,10 +95,6 @@ pub fn frames(archive: &Archive, node: &SlideNode) -> Vec<HashSet<u64>> {
 mod tests {
     use super::*;
     use crate::pipeline::keynote_native::archive::RawMessage;
-
-    /// `message_type` is irrelevant to lookup (see `resolve_build_drawable`
-    /// doc comment), so tests use an arbitrary constant for it.
-    const BUILD_ARCHIVE_MESSAGE_TYPE: u32 = 999;
 
     fn build_archive_message(identifier: u64, drawable_ref: u64) -> RawMessage {
         let archive = schema::kn::BuildArchive {

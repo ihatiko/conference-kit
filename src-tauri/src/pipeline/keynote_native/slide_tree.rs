@@ -8,6 +8,10 @@ use prost::Message;
 const SHOW_MESSAGE_TYPE: u32 = 2;
 const SLIDE_NODE_MESSAGE_TYPE: u32 = 4;
 const SLIDE_ARCHIVE_MESSAGE_TYPE: u32 = 5;
+/// Keynote 14's standalone build chunk, referenced from
+/// `SlideArchive.build_chunk_refs`. Seen in real files, not in upstream's
+/// registry: same field layout as `KN.BuildChunkArchive`, without `index`.
+const BUILD_CHUNK_MESSAGE_TYPE: u32 = 153;
 
 /// A `.key` holds far more `KN.SlideArchive`s than the deck has slides: every
 /// master/layout slide of the theme is one too. Only the slide tree hanging
@@ -75,7 +79,7 @@ pub fn slides(archive: &Archive) -> Result<Vec<SlideNode>, PipelineError> {
             let message = find(slide.identifier, SLIDE_ARCHIVE_MESSAGE_TYPE).ok_or_else(|| {
                 unrecognized(format!("slide {} not found", slide.identifier))
             })?;
-            nodes.push(slide_node(&message.payload)?);
+            nodes.push(slide_node(archive, &message.payload)?);
         }
         // Reversed so the stack pops children in their stored order.
         stack.extend(node.children.iter().rev().map(|c| (c.identifier, depth + 1)));
@@ -83,22 +87,58 @@ pub fn slides(archive: &Archive) -> Result<Vec<SlideNode>, PipelineError> {
     Ok(nodes)
 }
 
-fn slide_node(payload: &[u8]) -> Result<SlideNode, PipelineError> {
+fn slide_node(archive: &Archive, payload: &[u8]) -> Result<SlideNode, PipelineError> {
     let parsed = schema::kn::SlideArchive::decode(payload)
         .map_err(|e| PipelineError::KeynoteSchemaUnrecognized(format!("bad SlideArchive: {e}")))?;
+    let build_chunks = if parsed.build_chunks.is_empty() {
+        standalone_build_chunks(archive, &parsed.build_chunk_refs)?
+    } else {
+        parsed
+            .build_chunks
+            .iter()
+            .map(|c| BuildChunk { build_ref: c.build.identifier, index: c.index })
+            .collect()
+    };
     Ok(SlideNode {
         style_ref: parsed.style.identifier,
         drawable_refs: parsed.drawables.iter().map(|r| r.identifier).collect(),
         note_ref: parsed.note.map(|r| r.identifier),
-        build_chunks: parsed
-            .build_chunks
-            .iter()
-            .map(|c| BuildChunk {
-                build_ref: c.build.identifier,
-                index: c.index,
-            })
-            .collect(),
+        build_chunks,
     })
+}
+
+/// Keynote 14's chunks carry no `index`: their order is the play order, and
+/// an `automatic` chunk plays without a click, as part of the step before
+/// it. Automatic chunks before the first click play as the slide opens, so
+/// they are left out — their drawables then show from the first frame.
+fn standalone_build_chunks(
+    archive: &Archive,
+    refs: &[schema::tsp::Reference],
+) -> Result<Vec<BuildChunk>, PipelineError> {
+    let mut chunks = Vec::with_capacity(refs.len());
+    let mut step = 0;
+    for chunk_ref in refs {
+        let message = archive
+            .messages
+            .iter()
+            .find(|m| m.identifier == chunk_ref.identifier && m.message_type == BUILD_CHUNK_MESSAGE_TYPE)
+            .ok_or_else(|| {
+                PipelineError::KeynoteSchemaUnrecognized(format!(
+                    "build chunk {} not found",
+                    chunk_ref.identifier
+                ))
+            })?;
+        let chunk = schema::kn::BuildChunkArchive::decode(message.payload.as_slice()).map_err(|e| {
+            PipelineError::KeynoteSchemaUnrecognized(format!("bad build chunk: {e}"))
+        })?;
+        if chunk.automatic != Some(true) {
+            step += 1;
+        } else if step == 0 {
+            continue;
+        }
+        chunks.push(BuildChunk { build_ref: chunk.build.identifier, index: step });
+    }
+    Ok(chunks)
 }
 
 /// `KN.NoteArchive` (15) and `TSWP.StorageArchive` (2001), per
@@ -259,6 +299,37 @@ mod tests {
         assert_eq!(nodes[0].note_ref, Some(40));
         assert_eq!(nodes[0].build_chunks[0].build_ref, 50);
         assert_eq!(nodes[0].build_chunks[0].index, 2);
+    }
+
+    #[test]
+    fn slides_reads_keynote_14_standalone_build_chunks_in_play_order() {
+        let chunk = |build: u64, automatic: bool| schema::kn::BuildChunkArchive {
+            build: reference(build),
+            automatic: Some(automatic),
+            ..Default::default()
+        };
+        let slide = schema::kn::SlideArchive {
+            build_chunk_refs: vec![reference(60), reference(61), reference(62), reference(63)],
+            ..slide_with_drawable(10)
+        };
+        let archive = Archive {
+            messages: vec![
+                show(flat_tree(&[20])),
+                message(20, SLIDE_NODE_MESSAGE_TYPE, &node(30, false, &[])),
+                message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide),
+                // plays as the slide opens: not a step at all
+                message(60, BUILD_CHUNK_MESSAGE_TYPE, &chunk(50, true)),
+                message(61, BUILD_CHUNK_MESSAGE_TYPE, &chunk(51, false)),
+                // plays right after the previous click, in the same step
+                message(62, BUILD_CHUNK_MESSAGE_TYPE, &chunk(52, true)),
+                message(63, BUILD_CHUNK_MESSAGE_TYPE, &chunk(53, false)),
+            ],
+        };
+
+        let nodes = slides(&archive).unwrap();
+
+        let got: Vec<_> = nodes[0].build_chunks.iter().map(|c| (c.build_ref, c.index)).collect();
+        assert_eq!(got, vec![(51, 1), (52, 1), (53, 2)]);
     }
 
     #[test]

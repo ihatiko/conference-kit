@@ -202,6 +202,9 @@ message SlideArchive {
   optional .TSP.Reference info_using_object_placeholder_geometry = 39;
   optional bool info_using_object_placeholder_geometry_matches_object_placeholder_geometry = 40;
   optional bool deprecated_objectPlaceholderVisibleForExport = 34;
+  // Not in the vendored upstream schema: Keynote 14.x leaves buildChunks empty
+  // and lists standalone build chunk objects here, in play order.
+  repeated .TSP.Reference build_chunk_refs = 43;
 }
 
 message SlideNodeArchive {
