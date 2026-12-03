@@ -58,6 +58,8 @@ mod message_type {
     pub const CELL_STYLE: u32 = 6004;
     pub const TABLE_DATA_LIST: u32 = 6005;
     pub const HEADER_STORAGE_BUCKET: u32 = 6006;
+    /// `KN.DocumentArchive`: where the deck's locale lives, for table formats.
+    pub const DOCUMENT: u32 = 1;
 }
 
 /// `TSCH.ChartArchive` has no `message_type` of its own: it is a proto2
@@ -715,6 +717,14 @@ impl<'a> Renderer<'a> {
 
         let strings = self.data_list(store.string_table.identifier);
         let styles = self.data_list(store.style_table.identifier);
+        let formats = self.data_list(store.cell_format_table.as_ref().unwrap_or(&store.format_table).identifier);
+        let symbols = self
+            .by_id
+            .values()
+            .find(|m| m.message_type == message_type::DOCUMENT)
+            .and_then(|m| schema::kn::DocumentArchive::decode(m.payload.as_slice()).ok())
+            .and_then(|d| d.super_.super_.formatting_symbols)
+            .unwrap_or_default();
         let banded_fill = self
             .inherited(model.table_style.identifier, |m| {
                 (m.message_type == message_type::TABLE_STYLE).then_some(())?;
@@ -724,6 +734,7 @@ impl<'a> Renderer<'a> {
             .filter(|p| p.banded_rows == Some(true))
             .and_then(|p| p.banded_fill);
 
+        let tile_first_row = tables::tile_first_rows(store);
         let mut cells: HashMap<(usize, usize), tables::Cell> = HashMap::new();
         for tile_ref in &store.tiles.tiles {
             let tile = self
@@ -736,9 +747,7 @@ impl<'a> Renderer<'a> {
                     ))));
                     return Ok(());
                 };
-                // shortcut: rows by tile id x 256 instead of DataStore.rowTileTree;
-                // only a table of more than 256 rows spans tiles.
-                let row_index = tile_ref.tileid as usize * 256 + row.tile_row_index as usize;
+                let row_index = tile_first_row(tile_ref.tileid) + row.tile_row_index as usize;
                 for (column, cell) in tables::row_cells(row_offsets, buffer) {
                     cells.insert((row_index, column), cell);
                 }
@@ -780,11 +789,14 @@ impl<'a> Renderer<'a> {
                 };
                 out.push(Ok(render_shape(&area, None, cell_props.cell_fill.as_ref(), None, None)));
 
-                let text = match cell.map(|c| &c.value) {
+                let format = cell.and_then(|c| c.format).and_then(|k| formats.get(&k)).and_then(|e| e.format.as_ref());
+                let (text, red) = match cell.map(|c| &c.value) {
                     Some(tables::CellValue::Text(key)) => {
-                        strings.get(key).and_then(|e| e.string.clone()).unwrap_or_default()
+                        (strings.get(key).and_then(|e| e.string.clone()).unwrap_or_default(), false)
                     }
-                    Some(tables::CellValue::Number(value)) => tables::format_number(*value),
+                    Some(tables::CellValue::Number(value)) => tables::format_number(*value, format, &symbols),
+                    Some(tables::CellValue::Date(seconds)) => (tables::format_date(*seconds, format, &symbols), false),
+                    Some(tables::CellValue::Duration(seconds)) => (tables::format_duration(*seconds, format), false),
                     Some(tables::CellValue::Unsupported(kind)) => {
                         out.push(Err(ConversionWarning(format!(
                             "table {id} cell ({row}, {column}) has value type {kind}, which is not rendered"
@@ -806,7 +818,19 @@ impl<'a> Renderer<'a> {
                 let runs = split_into_runs(&text, None, None);
                 out.push(Ok(render_text_block(
                     &runs,
-                    |_| self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None }),
+                    |_| {
+                        let mut style = self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None });
+                        if red {
+                            style.chars.get_or_insert_default().font_color = Some(schema::tsp::Color {
+                                model: schema::tsp::color::ColorModel::Rgb as i32,
+                                r: Some(1.0),
+                                g: Some(0.0),
+                                b: Some(0.0),
+                                ..Default::default()
+                            });
+                        }
+                        style
+                    },
                     &text_area,
                     &font_width,
                 )));

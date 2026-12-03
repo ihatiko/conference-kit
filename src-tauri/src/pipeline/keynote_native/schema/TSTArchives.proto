@@ -1,8 +1,10 @@
 syntax = "proto2";
 
 // Trimmed from dunhamsteve/iwork's TSTArchives.proto to what the table
-// renderer reads: TSCE (formulas) and TSK (formats) references removed.
+// renderer reads: TSCE (formulas) references and TSK references other than
+// the cell format removed.
 import "TSPMessages.proto";
+import "TSKArchives.proto";
 import "TSDArchives.proto";
 import "TSSArchives.proto";
 import "TSTStylePropertyArchiving.proto";
@@ -35,6 +37,16 @@ message TileStorage {
     required .TSP.Reference tile = 2;
   }
   repeated .TST.TileStorage.Tile tiles = 1;
+  // Not in the vendored upstream schema: rows per tile, 256 in Keynote 14.x.
+  optional uint32 tile_size = 2;
+}
+
+message TableRBTree {
+  message Node {
+    required uint32 key = 1;
+    required uint32 value = 2;
+  }
+  repeated .TST.TableRBTree.Node nodes = 1;
 }
 
 message TableDataList {
@@ -43,6 +55,7 @@ message TableDataList {
     required uint32 refcount = 2;
     optional string string = 3;
     optional .TSP.Reference reference = 4;
+    optional .TSK.FormatStructArchive format = 6;
     optional .TSP.Reference richTextPayload = 9;
     optional .TSP.Reference comment_storage = 10;
   }
@@ -95,10 +108,15 @@ message DataStore {
   optional .TSP.Reference customFormatTable = 15;
   required uint32 nextRowStripID = 7;
   required uint32 nextColumnStripID = 8;
+  // Required upstream; optional here so a tree-less table still decodes.
+  optional .TST.TableRBTree rowTileTree = 9;
   optional uint32 storage_version = 14;
   optional .TSP.Reference richTextPayloadTable = 17;
   optional .TSP.Reference conditionalstyletable = 18;
   optional .TSP.Reference commentStorageTable = 19;
+  // Not in the vendored upstream schema: Keynote 14.x keeps the cell
+  // formats here and leaves formatTable empty.
+  optional .TSP.Reference cell_format_table = 22;
 }
 
 message TableInfoArchive {
