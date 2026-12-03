@@ -195,16 +195,12 @@ function addFontFallbacks(container: HTMLElement): void {
   });
 }
 
-// ponytail: sweeps only the opacity/visibility/display inline-style hidden
-// patterns; extend here if a real pptx2html-core fixture reveals another one.
+// pptx2html-core marks a shape whose entrance waits for an animation with
+// `data-timing-initial="hidden"` and hides it by a CSS rule on that
+// attribute; that is the only way it hides one, so dropping the attribute
+// shows exactly those shapes and nothing hidden on purpose.
 function revealClickGatedElements(container: HTMLElement): void {
-  container
-    .querySelectorAll<HTMLElement>('[style*="opacity"], [style*="visibility"], [style*="display"]')
-    .forEach((el) => {
-      if (el.style.opacity === "0") el.style.opacity = "1";
-      if (el.style.visibility === "hidden") el.style.visibility = "visible";
-      if (el.style.display === "none") el.style.display = "";
-    });
+  container.querySelectorAll("[data-timing-initial]").forEach((el) => el.removeAttribute("data-timing-initial"));
 }
 
 // The markup comes from a file and lands in the app's own window, where a

@@ -116,7 +116,9 @@ describe("renderSlideInto", () => {
     const slide: SlideLike = {
       content: {
         kind: "Html",
-        markup: '<p style="opacity: 0">bullet one</p><p style="display: none">bullet two</p>',
+        markup:
+          '<style>.shape[data-timing-initial=hidden]{visibility:hidden;opacity:0}</style>' +
+          '<div class="shape" data-timing-initial="hidden">bullet one</div><p style="opacity: 0">see-through on purpose</p>',
       },
       notes: null,
       is_probably_notes_export: false,
@@ -125,9 +127,8 @@ describe("renderSlideInto", () => {
 
     renderSlideInto(container, slide);
 
-    const paragraphs = container.querySelectorAll("p");
-    expect(paragraphs[0].style.opacity).toBe("1");
-    expect(paragraphs[1].style.display).toBe("");
+    expect(container.querySelector(".shape")?.hasAttribute("data-timing-initial")).toBe(false);
+    expect(container.querySelector("p")?.style.opacity).toBe("0");
   });
 
   it("composites a Video overlay as an absolutely-positioned <video> on top of the slide", () => {

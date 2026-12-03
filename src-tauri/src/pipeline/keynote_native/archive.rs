@@ -174,10 +174,21 @@ pub fn resolve_data_reference(
     path: &Path,
     package_path: &str,
 ) -> Result<(Vec<u8>, String), PipelineError> {
+    read_data(&mut open_package(path)?, package_path)
+}
+
+/// The `.key` package's zip, opened once for any number of `read_data`.
+pub fn open_package(path: &Path) -> Result<zip::ZipArchive<std::fs::File>, PipelineError> {
     let file = std::fs::File::open(path)?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|e| {
-        PipelineError::KeynoteSchemaUnrecognized(format!("not a valid .key zip: {e}"))
-    })?;
+    zip::ZipArchive::new(file)
+        .map_err(|e| PipelineError::KeynoteSchemaUnrecognized(format!("not a valid .key zip: {e}")))
+}
+
+/// `resolve_data_reference` on an already open package.
+pub fn read_data(
+    zip: &mut zip::ZipArchive<std::fs::File>,
+    package_path: &str,
+) -> Result<(Vec<u8>, String), PipelineError> {
     let mut entry = zip.by_name(package_path).map_err(|e| {
         PipelineError::KeynoteSchemaUnrecognized(format!(
             "data reference '{package_path}' not found: {e}"

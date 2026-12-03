@@ -177,6 +177,9 @@ struct Renderer<'a> {
     /// `TSP.DataReference` identifier -> file name inside the package's
     /// `Data/` directory, from `TSP.PackageMetadata.datas`.
     data_files: HashMap<u64, String>,
+    /// The package's zip, opened at the first picture and shared by the
+    /// slides rendering in parallel.
+    package: std::sync::Mutex<Option<zip::ZipArchive<std::fs::File>>>,
     slide_size: (f32, f32),
 }
 
@@ -208,7 +211,7 @@ impl<'a> Renderer<'a> {
             .filter(|&(w, h)| is_slide_size(w, h))
             .unwrap_or(DEFAULT_SLIDE_SIZE);
 
-        Self { key_path, by_id, data_files, slide_size }
+        Self { key_path, by_id, data_files, slide_size, package: std::sync::Mutex::new(None) }
     }
 
     fn decode<T: Message + Default>(&self, id: u64) -> Option<T> {
@@ -300,12 +303,9 @@ impl<'a> Renderer<'a> {
                         "drawable {id} is not a decodable TSD.GroupArchive"
                     ))
                 })?;
-                // Children are positioned relative to the group's origin.
-                // shortcut: group rotation and scaling are not applied — add
-                // them when a deck shows a rotated or resized group.
-                let origin = group.super_.geometry.as_ref().and_then(|g| g.position.as_ref());
-                let (dx, dy) = origin.map_or((0.0, 0.0), |p| (p.x, p.y));
-                out.push(Ok(SvgFragment(format!(r#"<g transform="translate({dx} {dy})">"#))));
+                let children: Vec<_> = group.children.iter().filter_map(|c| self.drawable_frame(c.identifier)).collect();
+                let transform = group_transform(group.super_.geometry.as_ref(), &children);
+                out.push(Ok(SvgFragment(format!(r#"<g transform="{transform}">"#))));
                 for child in &group.children {
                     self.render_drawable(child.identifier, depth + 1, out)?;
                 }
@@ -317,6 +317,23 @@ impl<'a> Renderer<'a> {
             )))),
         }
         Ok(())
+    }
+
+    /// The box a drawable covers once turned, (x, y, w, h); `None` for a
+    /// kind with no frame of its own.
+    fn drawable_frame(&self, id: u64) -> Option<(f32, f32, f32, f32)> {
+        let message = self.by_id.get(&id)?;
+        let geometry = match message.message_type {
+            message_type::SHAPE => self.decode::<schema::tsd::ShapeArchive>(id)?.super_.geometry,
+            message_type::SHAPE_INFO => self.decode::<schema::tswp::ShapeInfoArchive>(id)?.super_.super_.geometry,
+            message_type::PLACEHOLDER => self.decode::<schema::kn::PlaceholderArchive>(id)?.super_.super_.super_.geometry,
+            message_type::IMAGE => self.decode::<schema::tsd::ImageArchive>(id)?.super_.geometry,
+            message_type::GROUP => self.decode::<schema::tsd::GroupArchive>(id)?.super_.geometry,
+            message_type::CHART_DRAWABLE => self.decode::<schema::tsch::ChartDrawableArchive>(id)?.super_?.geometry,
+            message_type::TABLE_INFO => self.decode::<schema::tst::TableInfoArchive>(id)?.super_.geometry,
+            _ => None,
+        };
+        geometry.as_ref().map(|g| turned_bounds(g))
     }
 
     fn render_plain_shape(&self, id: u64) -> Result<SvgFragment, PipelineError> {
@@ -532,7 +549,8 @@ impl<'a> Renderer<'a> {
             ..Default::default()
         };
         let base = render_shape(&canvas, None, Some(fill.as_ref().unwrap_or(&white)), None, None);
-        let picture = self.image_fill("slide background", fill.as_ref(), Some(&canvas))?;
+        let outline = format!(r#"<rect width="{width}" height="{height}"/>"#);
+        let picture = self.image_fill("slide background", fill.as_ref(), Some(&canvas), &outline)?;
         Ok(SvgFragment(base.0 + &picture.map_or_else(String::new, |p| p.0)))
     }
 
@@ -549,7 +567,15 @@ impl<'a> Renderer<'a> {
             style.as_ref().and_then(|s| s.stroke.as_ref()),
             style.as_ref().and_then(|s| s.opacity).filter(|o| *o < 1.0),
         );
-        let picture = self.image_fill("shape image fill", fill, shape.super_.geometry.as_ref())?;
+        // the outline alone, as the picture's clip
+        let outline = render_shape(
+            shape.super_.geometry.as_ref().unwrap_or(&default_geometry),
+            shape.pathsource.as_ref(),
+            None,
+            None,
+            None,
+        );
+        let picture = self.image_fill("shape image fill", fill, shape.super_.geometry.as_ref(), &outline.0)?;
         Ok(SvgFragment(picture.map_or_else(String::new, |p| p.0) + &drawn.0))
     }
 
@@ -565,7 +591,8 @@ impl<'a> Renderer<'a> {
         let (bytes, mime) = self.data_bytes(&format!("image {id}"), data.identifier)?;
 
         let (x, y, w, h) = geometry_box(image.super_.geometry.as_ref());
-        Ok(render_image(&bytes, &mime, x, y, w, h, "none"))
+        let picture = render_image(&bytes, &mime, x, y, w, h, "none");
+        Ok(rotated(picture, image.super_.geometry.as_ref()))
     }
 
     /// The bytes and MIME type of a `TSP.DataReference`'s file, for error
@@ -586,35 +613,68 @@ impl<'a> Renderer<'a> {
         // through unchanged would make one unreadable image bounce the whole
         // deck into the Keynote.app fallback, the exact silent degradation
         // the native path exists to avoid.
-        //
-        // ponytail: reopens the .key zip once per image. Fine for a deck's
-        // worth of pictures; hoist the zip handle into `Renderer` if a real
-        // fixture shows the reopen cost mattering.
-        archive::resolve_data_reference(self.key_path, &format!("Data/{file_name}"))
-            .map_err(|e| PipelineError::KeynoteRenderFailed(format!("{owner} data could not be read: {e}")))
+        let failed = |e: PipelineError| PipelineError::KeynoteRenderFailed(format!("{owner} data could not be read: {e}"));
+        let mut package = self.package.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if package.is_none() {
+            *package = Some(archive::open_package(self.key_path).map_err(failed)?);
+        }
+        let zip = package.as_mut().expect("opened just above");
+        archive::read_data(zip, &format!("Data/{file_name}")).map_err(failed)
     }
 
     /// The picture of an image fill, laid into `geometry`'s frame by the
-    /// fill's technique; `None` when the fill is not a picture.
-    /// shortcut: Tile and NaturalSize draw as ScaleToFill, `tint` and the
-    /// frame's rotation are not applied — add them when a deck shows one.
+    /// fill's technique, tinted, turned with the frame and cut to `outline`
+    /// (the shape's own outline element); `None` when the fill is not a
+    /// picture. Spec: docs/superpowers/specs/2026-12-04-keynote-groups-images-design.md
     fn image_fill(
         &self,
         owner: &str,
         fill: Option<&schema::tsd::FillArchive>,
         geometry: Option<&schema::tsd::GeometryArchive>,
+        outline: &str,
     ) -> Result<Option<SvgFragment>, PipelineError> {
         use schema::tsd::image_fill_archive::ImageFillTechnique;
         let Some(image) = fill.and_then(|f| f.image.as_ref()) else { return Ok(None) };
         let Some(data) = &image.imagedata else { return Ok(None) };
         let (bytes, mime) = self.data_bytes(owner, data.identifier)?;
-        let fit = match image.technique.and_then(|t| ImageFillTechnique::try_from(t).ok()) {
-            Some(ImageFillTechnique::Stretch) => "none",
-            Some(ImageFillTechnique::ScaleToFit) => "xMidYMid meet",
-            _ => "xMidYMid slice",
-        };
         let (x, y, w, h) = geometry_box(geometry);
-        Ok(Some(render_image(&bytes, &mime, x, y, w, h, fit)))
+        let (fw, fh) = image
+            .fillsize
+            .as_ref()
+            .map(|s| (s.width, s.height))
+            .filter(|&(fw, fh)| fw > 0.0 && fh > 0.0)
+            .unwrap_or((w, h));
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
+        let technique = ImageFillTechnique::try_from(image.technique.unwrap_or(0)).unwrap_or(ImageFillTechnique::NaturalSize);
+        let (defs, picture) = match technique {
+            ImageFillTechnique::Stretch => (String::new(), render_image(&bytes, &mime, x, y, w, h, "none").0),
+            ImageFillTechnique::ScaleToFit => (String::new(), render_image(&bytes, &mime, x, y, w, h, "xMidYMid meet").0),
+            ImageFillTechnique::ScaleToFill => (String::new(), render_image(&bytes, &mime, x, y, w, h, "xMidYMid slice").0),
+            ImageFillTechnique::NaturalSize => {
+                let picture = render_image(&bytes, &mime, x + (w - fw) / 2.0, y + (h - fh) / 2.0, fw, fh, "none");
+                (String::new(), picture.0)
+            }
+            ImageFillTechnique::Tile => {
+                let tile = render_image(&bytes, &mime, 0.0, 0.0, fw, fh, "none");
+                let pattern = format!(
+                    r#"<pattern id="tile{id}" patternUnits="userSpaceOnUse" x="{x}" y="{y}" width="{fw}" height="{fh}">{}</pattern>"#,
+                    tile.0
+                );
+                (pattern, format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="url(#tile{id})"/>"#))
+            }
+        };
+        let tint = image.tint.as_ref().map_or_else(String::new, |color| {
+            format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{}"/>"#, crate::pipeline::keynote_native::render::shapes::css_color(color))
+        });
+        // The outline already carries the frame's rotation; the picture
+        // takes it inside the clip.
+        let turned = rotated(SvgFragment(picture + &tint), geometry);
+        Ok(Some(SvgFragment(format!(
+            r#"<defs>{defs}<clipPath id="fill{id}">{outline}</clipPath></defs><g clip-path="url(#fill{id})">{}</g>"#,
+            turned.0
+        ))))
     }
 
     /// A table as one fill rectangle and one text block per cell. Cell
@@ -873,6 +933,50 @@ fn merged<P: Message + Default>(chain: impl IntoIterator<Item = Option<P>>) -> O
         any = true;
     }
     any.then(|| P::decode(bytes.as_slice()).ok()).flatten()
+}
+
+/// The upright box around a frame turned by its angle about its centre:
+/// what a group's own frame is measured from.
+fn turned_bounds(geometry: &schema::tsd::GeometryArchive) -> (f32, f32, f32, f32) {
+    let (x, y, w, h) = geometry_box(Some(geometry));
+    let radians = geometry.angle.unwrap_or(0.0).to_radians();
+    let (sin, cos) = (radians.sin().abs(), radians.cos().abs());
+    let (tw, th) = (w * cos + h * sin, w * sin + h * cos);
+    (x + (w - tw) / 2.0, y + (h - th) / 2.0, tw, th)
+}
+
+/// `fragment` turned by the frame's angle about its centre, as shapes are.
+fn rotated(fragment: SvgFragment, geometry: Option<&schema::tsd::GeometryArchive>) -> SvgFragment {
+    let angle = geometry.and_then(|g| g.angle).unwrap_or(0.0);
+    if angle == 0.0 {
+        return fragment;
+    }
+    let (x, y, w, h) = geometry_box(geometry);
+    SvgFragment(format!(r#"<g transform="rotate({angle} {} {})">{}</g>"#, x + w / 2.0, y + h / 2.0, fragment.0))
+}
+
+/// A group's children are laid out from its top-left corner; the group
+/// turns about its centre like a shape, and children whose bounds differ
+/// from its frame (a group resized without them being rewritten) stretch
+/// onto it.
+fn group_transform(geometry: Option<&schema::tsd::GeometryArchive>, children: &[(f32, f32, f32, f32)]) -> String {
+    let (x, y, w, h) = geometry_box(geometry);
+    let mut transform = format!("translate({x} {y})");
+    let angle = geometry.and_then(|g| g.angle).unwrap_or(0.0);
+    if angle != 0.0 {
+        transform.push_str(&format!(" rotate({angle} {} {})", w / 2.0, h / 2.0));
+    }
+    let bounds = children.iter().copied().reduce(|(ax, ay, aw, ah), (bx, by, bw, bh)| {
+        let (left, top) = (ax.min(bx), ay.min(by));
+        (left, top, (ax + aw).max(bx + bw) - left, (ay + ah).max(by + bh) - top)
+    });
+    if let Some((_, _, bw, bh)) = bounds.filter(|&(_, _, bw, bh)| bw > 0.0 && bh > 0.0 && w > 0.0 && h > 0.0) {
+        let (sx, sy) = (w / bw, h / bh);
+        if (sx - 1.0).abs() > 0.001 || (sy - 1.0).abs() > 0.001 {
+            transform.push_str(&format!(" scale({sx} {sy})"));
+        }
+    }
+    transform
 }
 
 fn geometry_box(geometry: Option<&schema::tsd::GeometryArchive>) -> (f32, f32, f32, f32) {
@@ -1297,16 +1401,113 @@ mod tests {
         assert!(svg.contains(r#"<rect x="1" y="0" width="5" height="5" fill="none""#), "{svg}");
     }
 
+    /// A renderer over a `.key` holding one picture, `Data/p.png`, as data 7.
+    fn with_picture<T>(name: &str, check: impl FnOnce(&Renderer) -> T) -> T {
+        let dir = temp_dir(name);
+        let path = dir.join("pic.key");
+        let file = std::fs::File::create(&path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("Data/p.png", zip::write::FileOptions::<()>::default()).unwrap();
+        zip.write_all(b"png bytes").unwrap();
+        zip.finish().unwrap();
+        let metadata = schema::tsp::PackageMetadata {
+            datas: vec![schema::tsp::DataInfo { identifier: 7, file_name: Some("p.png".into()), ..Default::default() }],
+            ..Default::default()
+        };
+        let archive = Archive {
+            messages: archive::parse_messages(&envelope(1, message_type::PACKAGE_METADATA, &encoded(&metadata))).unwrap(),
+        };
+        let result = check(&Renderer::new(&path, &archive));
+        std::fs::remove_dir_all(&dir).ok();
+        result
+    }
+
+    fn picture_fill(technique: schema::tsd::image_fill_archive::ImageFillTechnique) -> schema::tsd::FillArchive {
+        schema::tsd::FillArchive {
+            image: Some(schema::tsd::ImageFillArchive {
+                imagedata: Some(schema::tsp::DataReference { identifier: 7 }),
+                technique: Some(technique as i32),
+                fillsize: Some(schema::tsp::Size { width: 4.0, height: 2.0 }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_image_fill_is_laid_out_by_its_technique_and_cut_to_the_outline() {
+        use schema::tsd::image_fill_archive::ImageFillTechnique as T;
+        let frame = geometry(10.0, 20.0, 40.0, 30.0);
+        let fill_svg = |technique| {
+            with_picture(&format!("fill-{technique:?}"), |r| {
+                r.image_fill("test", Some(&picture_fill(technique)), Some(&frame), "<circle r=\"9\"/>").unwrap().unwrap().0
+            })
+        };
+
+        let natural = fill_svg(T::NaturalSize);
+        assert!(natural.contains(r#"<image x="28" y="34" width="4" height="2""#), "centred at its own size: {natural}");
+        assert!(natural.contains(r#"<circle r="9"/></clipPath>"#) && natural.contains("clip-path=\"url(#fill"), "{natural}");
+        let tiled = fill_svg(T::Tile);
+        assert!(tiled.contains(r#"patternUnits="userSpaceOnUse" x="10" y="20" width="4" height="2""#), "{tiled}");
+        assert!(tiled.contains(r#"<rect x="10" y="20" width="40" height="30" fill="url(#tile"#), "{tiled}");
+        assert!(fill_svg(T::Stretch).contains(r#"preserveAspectRatio="none""#));
+        assert!(fill_svg(T::ScaleToFit).contains(r#"preserveAspectRatio="xMidYMid meet""#));
+        assert!(fill_svg(T::ScaleToFill).contains(r#"preserveAspectRatio="xMidYMid slice""#));
+    }
+
+    #[test]
+    fn an_image_fill_takes_its_tint_and_the_frames_turn() {
+        let mut fill = picture_fill(schema::tsd::image_fill_archive::ImageFillTechnique::Stretch);
+        fill.image.as_mut().unwrap().tint = Some(schema::tsp::Color { r: Some(1.0), g: Some(0.0), b: Some(0.0), a: Some(0.5), ..Default::default() });
+        let mut frame = geometry(0.0, 0.0, 20.0, 10.0);
+        frame.angle = Some(30.0);
+
+        let svg = with_picture("tint", |r| r.image_fill("test", Some(&fill), Some(&frame), "<rect/>").unwrap().unwrap().0);
+
+        assert!(svg.contains(r#"<g transform="rotate(30 10 5)"><image"#), "{svg}");
+        let tint = svg.rfind("<rect x=\"0\"").expect("a tint over the picture");
+        assert!(tint > svg.find("<image").unwrap());
+    }
+
     #[test]
     fn a_groups_children_are_offset_by_the_group_origin() {
         let group = schema::tsd::GroupArchive { super_: shape(30.0, 40.0, 10.0, 10.0).super_, children: vec![reference(11)] };
         let mut stream = deck(&slide_with(&[10]));
         stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(1.0, 2.0, 5.0, 5.0))));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0))));
 
         let (svg, _) = first_slide_svg(&stream);
 
-        assert!(svg.contains(r#"<g transform="translate(30 40)"><rect x="1" y="2""#), "{svg}");
+        assert!(svg.contains(r#"<g transform="translate(30 40)"><rect x="0" y="0""#), "{svg}");
+    }
+
+    #[test]
+    fn a_group_turns_about_its_centre_and_stretches_children_onto_its_frame() {
+        let mut turned = shape(30.0, 40.0, 20.0, 10.0).super_;
+        turned.geometry.as_mut().unwrap().angle = Some(90.0);
+        let group = schema::tsd::GroupArchive { super_: turned, children: vec![reference(11)] };
+        let mut stream = deck(&slide_with(&[10]));
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 5.0))));
+
+        let (svg, _) = first_slide_svg(&stream);
+
+        assert!(svg.contains(r#"<g transform="translate(30 40) rotate(90 10 5) scale(2 2)">"#), "{svg}");
+    }
+
+    #[test]
+    fn a_turned_child_counts_with_its_turned_box_so_the_group_is_not_stretched() {
+        let group = schema::tsd::GroupArchive { super_: shape(0.0, 0.0, 10.0, 20.0).super_, children: vec![reference(11)] };
+        // 20×10 turned a quarter: covers 10×20, the group's own frame
+        let mut child = shape(-5.0, 5.0, 20.0, 10.0);
+        child.super_.geometry.as_mut().unwrap().angle = Some(90.0);
+        let mut stream = deck(&slide_with(&[10]));
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&child)));
+
+        let (svg, _) = first_slide_svg(&stream);
+
+        assert!(svg.contains(r#"<g transform="translate(0 0)">"#), "{svg}");
     }
 
     #[test]

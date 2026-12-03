@@ -7,8 +7,9 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 /// Notes-page PDF exports are portrait; ordinary slide decks are landscape.
-/// ponytail: aspect-ratio heuristic, not a content-based detector — upgrade
-/// to inspecting text-layer position if false positives show up in practice.
+/// The answer only makes the app ask the speaker before showing the file
+/// (see `needsConfirmation`), so a rare portrait deck costs one click, and
+/// the speaker, not a guess, has the last word.
 pub fn is_portrait(width_pts: f32, height_pts: f32) -> bool {
     height_pts > width_pts
 }
