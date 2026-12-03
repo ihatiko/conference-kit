@@ -21,6 +21,7 @@ use std::path::Path;
 ///
 /// | id    | archive                       |
 /// |-------|-------------------------------|
+/// | 7     | `KN.PlaceholderArchive`       |
 /// | 2011  | `TSWP.ShapeInfoArchive`       |
 /// | 3004  | `TSD.ShapeArchive`            |
 /// | 3005  | `TSD.ImageArchive`            |
@@ -38,6 +39,7 @@ mod message_type {
     /// A shape that carries text. Keynote wraps `TSD.ShapeArchive` in this
     /// whenever the shape has a text storage attached, so plain `3004`
     /// shapes are the *untexted* ones.
+    pub const PLACEHOLDER: u32 = 7;
     pub const SHAPE_INFO: u32 = 2011;
     pub const SHAPE: u32 = 3004;
     pub const IMAGE: u32 = 3005;
@@ -252,7 +254,24 @@ impl<'a> Renderer<'a> {
 
         match message.message_type {
             message_type::SHAPE => out.push(Ok(self.render_plain_shape(id)?)),
-            message_type::SHAPE_INFO => self.render_shape_with_text(id, out)?,
+            message_type::SHAPE_INFO => {
+                let info = self.decode::<schema::tswp::ShapeInfoArchive>(id).ok_or_else(|| {
+                    PipelineError::KeynoteRenderFailed(format!(
+                        "drawable {id} is not a decodable TSWP.ShapeInfoArchive"
+                    ))
+                })?;
+                self.render_shape_with_text(id, &info, out)?
+            }
+            // A title or body placeholder: a text shape like any other.
+            // Hidden placeholders are not in the slide's drawables at all.
+            message_type::PLACEHOLDER => {
+                let placeholder = self.decode::<schema::kn::PlaceholderArchive>(id).ok_or_else(|| {
+                    PipelineError::KeynoteRenderFailed(format!(
+                        "drawable {id} is not a decodable KN.PlaceholderArchive"
+                    ))
+                })?;
+                self.render_shape_with_text(id, &placeholder.super_, out)?
+            }
             message_type::IMAGE => out.push(Ok(self.render_image_drawable(id)?)),
             message_type::CHART_DRAWABLE => out.push(Ok(self.render_chart(id, message)?)),
             message_type::GROUP => {
@@ -266,9 +285,16 @@ impl<'a> Renderer<'a> {
                         "drawable {id} is not a decodable TSD.GroupArchive"
                     ))
                 })?;
+                // Children are positioned relative to the group's origin.
+                // shortcut: group rotation and scaling are not applied — add
+                // them when a deck shows a rotated or resized group.
+                let origin = group.super_.geometry.as_ref().and_then(|g| g.position.as_ref());
+                let (dx, dy) = origin.map_or((0.0, 0.0), |p| (p.x, p.y));
+                out.push(Ok(SvgFragment(format!(r#"<g transform="translate({dx} {dy})">"#))));
                 for child in &group.children {
                     self.render_drawable(child.identifier, depth + 1, out)?;
                 }
+                out.push(Ok(SvgFragment("</g>".into())));
             }
             message_type::TABLE_INFO => self.render_table(id, out)?,
             other => out.push(Err(ConversionWarning(format!(
@@ -293,14 +319,9 @@ impl<'a> Renderer<'a> {
     fn render_shape_with_text(
         &self,
         id: u64,
+        info: &schema::tswp::ShapeInfoArchive,
         out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
     ) -> Result<(), PipelineError> {
-        let info = self.decode::<schema::tswp::ShapeInfoArchive>(id).ok_or_else(|| {
-            PipelineError::KeynoteRenderFailed(format!(
-                "drawable {id} is not a decodable TSWP.ShapeInfoArchive"
-            ))
-        })?;
-
         out.push(Ok(self.shape_fragment(&info.super_)));
 
         let Some(storage_ref) = info.contained_storage else { return Ok(()) };
@@ -1117,6 +1138,48 @@ mod tests {
         assert!(warnings.is_empty(), "a texted shape must not warn: {warnings:?}");
         assert!(svg.contains(">Заголовок<"), "text content missing from {svg}");
         assert!(svg.contains("<rect "), "the shape itself must render too: {svg}");
+    }
+
+    /// The first slide's full SVG and its warnings.
+    fn first_slide_svg(stream: &[u8]) -> (String, Vec<ConversionWarning>) {
+        let archive = Archive { messages: archive::parse_messages(stream).unwrap() };
+        let renderer = Renderer::new(Path::new("unused.key"), &archive);
+        let node = &slide_tree::slides(&archive).unwrap()[0];
+        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
+        let fragments = renderer.frame_fragments(node, &visible).expect("a well-formed slide must render");
+        assemble_svg(&fragments, 100.0, 100.0)
+    }
+
+    #[test]
+    fn a_title_placeholder_renders_its_text() {
+        let placeholder = schema::kn::PlaceholderArchive {
+            super_: schema::tswp::ShapeInfoArchive {
+                super_: shape(10.0, 20.0, 200.0, 60.0),
+                contained_storage: Some(reference(12)),
+            },
+            ..Default::default()
+        };
+        let storage = schema::tswp::StorageArchive { text: vec!["Заголовок".into()], ..Default::default() };
+        let mut stream = deck(&slide_with(&[11]));
+        stream.extend(envelope(11, message_type::PLACEHOLDER, &encoded(&placeholder)));
+        stream.extend(envelope(12, 2001, &encoded(&storage)));
+
+        let (svg, warnings) = first_slide_svg(&stream);
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(svg.contains(">Заголовок<"), "title missing from {svg}");
+    }
+
+    #[test]
+    fn a_groups_children_are_offset_by_the_group_origin() {
+        let group = schema::tsd::GroupArchive { super_: shape(30.0, 40.0, 10.0, 10.0).super_, children: vec![reference(11)] };
+        let mut stream = deck(&slide_with(&[10]));
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(1.0, 2.0, 5.0, 5.0))));
+
+        let (svg, _) = first_slide_svg(&stream);
+
+        assert!(svg.contains(r#"<g transform="translate(30 40)"><rect x="1" y="2""#), "{svg}");
     }
 
     #[test]
