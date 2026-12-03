@@ -123,6 +123,30 @@ pub struct SlideChangedPayload {
 
 pub type SharedPresentation = Mutex<Option<PresentationState>>;
 
+/// What a command can fail with. Reaches the frontend as its message text,
+/// which `pipelineErrorToUserMessage` matches on.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandError {
+    #[error("no presentation open")]
+    NoPresentation,
+    #[error("the open presentation is not an HTML deck")]
+    NotAWebDeck,
+    #[error("a track program is saved as a .json file")]
+    ProgramNotJson,
+    #[error(transparent)]
+    Pipeline(#[from] pipeline::PipelineError),
+    #[error(transparent)]
+    Tauri(#[from] tauri::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl Serialize for CommandError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
 fn payload(state: &PresentationState) -> SlideChangedPayload {
     SlideChangedPayload {
         deck_id: state.deck_id(),
@@ -160,8 +184,8 @@ fn with_frames(slide: &Slide, frames: std::ops::Range<usize>, videos: bool) -> S
     }
 }
 
-fn emit_slide_changed(app: &AppHandle, payload: &SlideChangedPayload) -> Result<(), String> {
-    app.emit("slide-changed", payload).map_err(|e| e.to_string())
+fn emit_slide_changed(app: &AppHandle, payload: &SlideChangedPayload) -> Result<(), CommandError> {
+    Ok(app.emit("slide-changed", payload)?)
 }
 
 // Plain (non-async) Tauri commands run inline on the thread that dispatches
@@ -177,11 +201,8 @@ pub async fn open_presentation(
     qa_duration_secs: u64,
     app: AppHandle,
     state: State<'_, SharedPresentation>,
-) -> Result<SlideChangedPayload, String> {
-    let deck = tauri::async_runtime::spawn_blocking(move || pipeline::convert(std::path::Path::new(&path)))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
+) -> Result<SlideChangedPayload, CommandError> {
+    let deck = tauri::async_runtime::spawn_blocking(move || pipeline::convert(std::path::Path::new(&path))).await??;
     let new_state = PresentationState::new(deck, talk_duration_secs, qa_duration_secs);
     let p = payload(&new_state);
     *state.lock().unwrap() = Some(new_state);
@@ -190,29 +211,29 @@ pub async fn open_presentation(
 }
 
 #[tauri::command]
-pub fn start_timer(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, String> {
+pub fn start_timer(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, CommandError> {
     let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or("no presentation open")?;
+    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
     s.start_timer();
     let snapshot = s.timer_snapshot();
-    app.emit("timer-changed", &snapshot).map_err(|e| e.to_string())?;
+    app.emit("timer-changed", &snapshot)?;
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn start_qa(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, String> {
+pub fn start_qa(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, CommandError> {
     let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or("no presentation open")?;
+    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
     s.start_qa();
     let snapshot = s.timer_snapshot();
-    app.emit("timer-changed", &snapshot).map_err(|e| e.to_string())?;
+    app.emit("timer-changed", &snapshot)?;
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn next_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, String> {
+pub fn next_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
     let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or("no presentation open")?;
+    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
     s.next();
     let p = payload(s);
     emit_slide_changed(&app, &p)?;
@@ -220,9 +241,9 @@ pub fn next_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<Sl
 }
 
 #[tauri::command]
-pub fn prev_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, String> {
+pub fn prev_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
     let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or("no presentation open")?;
+    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
     s.prev();
     let p = payload(s);
     emit_slide_changed(&app, &p)?;
@@ -230,9 +251,9 @@ pub fn prev_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<Sl
 }
 
 #[tauri::command]
-pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, String> {
+pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
     let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or("no presentation open")?;
+    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
     s.go_to(index);
     let p = payload(s);
     emit_slide_changed(&app, &p)?;
@@ -241,9 +262,9 @@ pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation
 
 /// A program file is only ever a `.json` file the user picked in a dialog
 /// this side opens: no window (and no deck running in one) can name a path.
-fn program_path(path: &std::path::Path) -> Result<&std::path::Path, String> {
+fn program_path(path: &std::path::Path) -> Result<&std::path::Path, CommandError> {
     let is_json = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
-    if is_json { Ok(path) } else { Err("a track program is saved as a .json file".into()) }
+    if is_json { Ok(path) } else { Err(CommandError::ProgramNotJson) }
 }
 
 fn pick_program_file(app: &AppHandle, save: bool, suggested_name: String) -> Option<std::path::PathBuf> {
@@ -260,53 +281,51 @@ fn pick_program_file(app: &AppHandle, save: bool, suggested_name: String) -> Opt
 /// Asks where to save, then writes the program there. `false` when the user
 /// cancels.
 #[tauri::command]
-pub async fn save_program(json: String, suggested_name: String, app: AppHandle) -> Result<bool, String> {
-    let picked = tauri::async_runtime::spawn_blocking(move || pick_program_file(&app, true, suggested_name))
-        .await
-        .map_err(|e| e.to_string())?;
-    let Some(path) = picked else { return Ok(false) };
-    std::fs::write(program_path(&path)?, json).map_err(|e| e.to_string())?;
-    Ok(true)
+pub async fn save_program(json: String, suggested_name: String, app: AppHandle) -> Result<bool, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = pick_program_file(&app, true, suggested_name) else { return Ok(false) };
+        std::fs::write(program_path(&path)?, json)?;
+        Ok(true)
+    })
+    .await?
 }
 
 /// Asks which program to open and returns its text; `None` when the user
 /// cancels.
 #[tauri::command]
-pub async fn load_program(app: AppHandle) -> Result<Option<String>, String> {
-    let picked = tauri::async_runtime::spawn_blocking(move || pick_program_file(&app, false, String::new()))
-        .await
-        .map_err(|e| e.to_string())?;
-    let Some(path) = picked else { return Ok(None) };
-    std::fs::read_to_string(program_path(&path)?).map(Some).map_err(|e| e.to_string())
+pub async fn load_program(app: AppHandle) -> Result<Option<String>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = pick_program_file(&app, false, String::new()) else { return Ok(None) };
+        Ok(Some(std::fs::read_to_string(program_path(&path)?)?))
+    })
+    .await?
 }
 
 /// The open live HTML deck's whole document, as raw bytes: each window
 /// fetches it once instead of it riding along in every slide-changed.
 #[tauri::command]
-pub fn web_deck_html(state: State<SharedPresentation>) -> Result<tauri::ipc::Response, String> {
+pub fn web_deck_html(state: State<SharedPresentation>) -> Result<tauri::ipc::Response, CommandError> {
     let guard = state.lock().unwrap();
-    let s = guard.as_ref().ok_or("no presentation open")?;
-    let html = s.web_html().ok_or("the open presentation is not an HTML deck")?;
+    let s = guard.as_ref().ok_or(CommandError::NoPresentation)?;
+    let html = s.web_html().ok_or(CommandError::NotAWebDeck)?;
     Ok(tauri::ipc::Response::new(html.as_bytes().to_vec()))
 }
 
 #[tauri::command]
-pub fn set_web_clicks(index: usize, clicks: u32, state: State<SharedPresentation>) -> Result<(), String> {
+pub fn set_web_clicks(index: usize, clicks: u32, state: State<SharedPresentation>) -> Result<(), CommandError> {
     let mut guard = state.lock().unwrap();
-    guard.as_mut().ok_or("no presentation open")?.set_web_clicks(index, clicks);
+    guard.as_mut().ok_or(CommandError::NoPresentation)?.set_web_clicks(index, clicks);
     Ok(())
 }
 
 #[tauri::command]
-pub async fn get_deck_summary(state: State<'_, SharedPresentation>) -> Result<Vec<Slide>, String> {
+pub async fn get_deck_summary(state: State<'_, SharedPresentation>) -> Result<Vec<Slide>, CommandError> {
     let slides = {
         let guard = state.lock().unwrap();
-        let s = guard.as_ref().ok_or("no presentation open")?;
+        let s = guard.as_ref().ok_or(CommandError::NoPresentation)?;
         s.deck_slides().to_vec()
     };
-    tauri::async_runtime::spawn_blocking(move || slides.iter().map(thumbnail_slide).collect())
-        .await
-        .map_err(|e| e.to_string())
+    Ok(tauri::async_runtime::spawn_blocking(move || slides.iter().map(thumbnail_slide).collect()).await?)
 }
 
 #[cfg(test)]
@@ -314,18 +333,17 @@ mod tests {
     use super::*;
     use crate::deck::{Overlay, OverlayContent};
 
-    fn full_res_png_base64() -> String {
+    fn full_res_png_base64() -> Result<String, Box<dyn std::error::Error>> {
         let img = image::RgbImage::from_fn(1920, 1080, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 0]));
         let mut bytes = Vec::new();
         image::DynamicImage::ImageRgb8(img)
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .unwrap();
-        STANDARD.encode(bytes)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)?;
+        Ok(STANDARD.encode(bytes))
     }
 
     #[test]
-    fn thumbnail_slide_shrinks_a_full_resolution_image_far_below_the_original() {
-        let original = full_res_png_base64();
+    fn test_thumbnail_slide_shrinks_a_full_resolution_image_far_below_the_original() -> Result<(), Box<dyn std::error::Error>> {
+        let original = full_res_png_base64()?;
         let slide = Slide {
             content: SlideContent::Image { base64_png: original.clone() },
             notes: None,
@@ -336,7 +354,7 @@ mod tests {
         let thumb = thumbnail_slide(&slide);
 
         let SlideContent::Image { base64_png: small } = &thumb.content else {
-            panic!("thumbnail must still be an Image slide");
+            return Err(format!("thumbnail must still be an Image slide, got {:?}", thumb.content).into());
         };
         assert!(
             small.len() < original.len() / 4,
@@ -345,12 +363,13 @@ mod tests {
             original.len()
         );
 
-        let decoded = image::load_from_memory(&STANDARD.decode(small).unwrap()).unwrap();
+        let decoded = image::load_from_memory(&STANDARD.decode(small)?)?;
         assert_eq!(decoded.width(), THUMBNAIL_WIDTH);
+        Ok(())
     }
 
     #[test]
-    fn thumbnail_slide_strips_embedded_base64_images_from_html_markup() {
+    fn test_thumbnail_slide_strips_embedded_base64_images_from_html_markup() -> Result<(), Box<dyn std::error::Error>> {
         let big_payload = "A".repeat(2_000_000);
         let markup = format!(
             r#"<div class="pptx-container"><div class="slide" style="background-image: url(data:image/jpeg;base64,{big_payload})"><img class="shape-image" src="data:image/png;base64,{big_payload}"></div></div>"#
@@ -365,7 +384,7 @@ mod tests {
         let thumb = thumbnail_slide(&slide);
 
         let SlideContent::Html { markup: small } = &thumb.content else {
-            panic!("thumbnail must still be an Html slide");
+            return Err(format!("thumbnail must still be an Html slide, got {:?}", thumb.content).into());
         };
         assert!(
             small.len() < markup.len() / 100,
@@ -375,10 +394,11 @@ mod tests {
         );
         assert!(small.contains("pptx-container") && small.contains("shape-image"), "non-image structure/classes must survive");
         assert!(!small.contains(&big_payload), "the original image payload must not survive");
+        Ok(())
     }
 
     #[test]
-    fn thumbnail_slide_strips_overlays() {
+    fn test_thumbnail_slide_strips_overlays() -> Result<(), Box<dyn std::error::Error>> {
         let slide = Slide {
             content: SlideContent::Html { markup: "<div></div>".into() },
             notes: None,
@@ -395,10 +415,11 @@ mod tests {
         let thumb = thumbnail_slide(&slide);
 
         assert!(thumb.overlays.is_empty(), "thumbnails must not carry overlay payloads");
+        Ok(())
     }
 
     #[test]
-    fn a_slide_change_carries_only_the_frames_on_screen_and_no_video_in_the_preview() {
+    fn test_slide_change_carries_only_the_frames_on_screen_and_no_video_in_the_preview() -> Result<(), Box<dyn std::error::Error>> {
         let slide = Slide {
             content: SlideContent::ImageFrames { base64_pngs: vec!["a".into(), "b".into(), "c".into()] },
             notes: None,
@@ -411,26 +432,32 @@ mod tests {
                 content: OverlayContent::Video { mime: "video/mp4".into(), base64_data: "v".into() },
             }],
         };
-        let frames = |s: &Slide| match &s.content {
-            SlideContent::ImageFrames { base64_pngs } => base64_pngs.clone(),
-            _ => unreachable!(),
+        let frames = |s: &Slide| -> Result<Vec<String>, String> {
+            match &s.content {
+                SlideContent::ImageFrames { base64_pngs } => Ok(base64_pngs.clone()),
+                other => Err(format!("expected ImageFrames, got {other:?}")),
+            }
         };
 
-        assert_eq!(frames(&with_frames(&slide, 1..2, true)), ["b"]);
-        assert_eq!(frames(&with_frames(&slide, 9..10, true)), ["c"], "past the end: the last frame");
+        assert_eq!(frames(&with_frames(&slide, 1..2, true))?, ["b"]);
+        assert_eq!(frames(&with_frames(&slide, 9..10, true))?, ["c"], "past the end: the last frame");
         assert_eq!(with_frames(&slide, 0..1, true).overlays.len(), 1);
         assert!(with_frames(&slide, 0..1, false).overlays.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn a_program_file_must_be_json() {
-        assert!(program_path(std::path::Path::new("/talks/track.JSON")).is_ok());
-        assert!(program_path(std::path::Path::new("/Users/x/.ssh/id_rsa")).is_err());
-        assert!(program_path(std::path::Path::new("/talks/track")).is_err());
+    fn test_program_path_accepts_only_json_files() -> Result<(), Box<dyn std::error::Error>> {
+        program_path(std::path::Path::new("/talks/track.JSON"))?;
+        let ssh_key = program_path(std::path::Path::new("/Users/x/.ssh/id_rsa"));
+        assert!(matches!(ssh_key, Err(CommandError::ProgramNotJson)), "got {ssh_key:?}");
+        let no_extension = program_path(std::path::Path::new("/talks/track"));
+        assert!(matches!(no_extension, Err(CommandError::ProgramNotJson)), "got {no_extension:?}");
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-    async fn spawn_blocking_keeps_the_executor_free_during_cpu_bound_work() {
+    async fn test_spawn_blocking_keeps_the_executor_free_during_cpu_bound_work() -> Result<(), Box<dyn std::error::Error>> {
         // Reproduces the real bug: open_presentation was a plain `fn`, so a
         // real 68-slide PDF's render work (37s in a debug build) ran inline
         // on the command-dispatch path, freezing the whole app (macOS shows
@@ -441,21 +468,19 @@ mod tests {
         // *while* the blocking work is in progress if that work is truly
         // off-thread. So the blocking work waits for a signal only the async
         // side sends: off-thread it arrives at once; inline it never could,
-        // and the wait gives up. No wall-clock margins, so a loaded machine
+        // and the test hangs. No wall-clock margins, so a loaded machine
         // cannot fail it.
         let (signal, wait) = std::sync::mpsc::channel::<()>();
-        let heavy = async {
-            tauri::async_runtime::spawn_blocking(move || wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok())
-                .await
-                .unwrap()
-        };
+        let heavy = tauri::async_runtime::spawn_blocking(move || wait.recv().is_ok());
         let other_task = async move {
             tokio::task::yield_now().await;
-            signal.send(()).unwrap();
+            signal.send(())
         };
 
-        let (signalled, ()) = tokio::join!(heavy, other_task);
+        let (signalled, sent) = tokio::join!(heavy, other_task);
 
-        assert!(signalled, "spawn_blocking isn't keeping the executor free: the other task never ran");
+        sent?;
+        assert!(signalled?, "spawn_blocking isn't keeping the executor free: the other task never ran");
+        Ok(())
     }
 }

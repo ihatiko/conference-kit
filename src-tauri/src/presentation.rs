@@ -1,6 +1,6 @@
 use crate::deck::{Deck, Slide, SlideContent};
 use serde::Serialize;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,8 +26,11 @@ pub struct PresentationState {
     current_frame: usize,
     talk_duration_secs: u64,
     qa_duration_secs: u64,
-    timer_started_at: Option<Instant>,
-    qa_started_at: Option<Instant>,
+    /// Timer moments are kept as time since this origin, so tests can pass
+    /// them in instead of waiting for the wall clock.
+    clock_origin: Instant,
+    timer_started_at: Option<Duration>,
+    qa_started_at: Option<Duration>,
     qa_budget_secs: Option<u64>,
 }
 
@@ -41,6 +44,7 @@ impl PresentationState {
             current_frame: 0,
             talk_duration_secs,
             qa_duration_secs,
+            clock_origin: Instant::now(),
             timer_started_at: None,
             qa_started_at: None,
             qa_budget_secs: None,
@@ -113,8 +117,12 @@ impl PresentationState {
     /// No-op after the first call — the "Старт" button firing twice (or a
     /// stray double click) must not push the talk clock forward.
     pub fn start_timer(&mut self) {
+        self.start_timer_at(self.clock_origin.elapsed());
+    }
+
+    fn start_timer_at(&mut self, now: Duration) {
         if self.timer_started_at.is_none() {
-            self.timer_started_at = Some(Instant::now());
+            self.timer_started_at = Some(now);
         }
     }
 
@@ -122,13 +130,17 @@ impl PresentationState {
     /// the frontend's automatic call when the talk countdown hits zero can
     /// race or double-fire; only the first call may set the QA budget.
     pub fn start_qa(&mut self) {
+        self.start_qa_at(self.clock_origin.elapsed());
+    }
+
+    fn start_qa_at(&mut self, now: Duration) {
         if self.qa_started_at.is_some() {
             return;
         }
-        let talk_elapsed = self.timer_started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        let talk_elapsed = self.timer_started_at.map(|t| now.saturating_sub(t).as_secs()).unwrap_or(0);
         let overtime = talk_elapsed.saturating_sub(self.talk_duration_secs);
         self.qa_budget_secs = Some(self.qa_duration_secs.saturating_sub(overtime));
-        self.qa_started_at = Some(Instant::now());
+        self.qa_started_at = Some(now);
     }
 
     pub fn timer_phase(&self) -> TimerPhase {
@@ -142,19 +154,16 @@ impl PresentationState {
     }
 
     pub fn timer_snapshot(&self) -> TimerSnapshot {
+        self.timer_snapshot_at(self.clock_origin.elapsed())
+    }
+
+    fn timer_snapshot_at(&self, now: Duration) -> TimerSnapshot {
         let phase = self.timer_phase();
+        let since = |started: Option<Duration>| started.map_or(0, |t| now.saturating_sub(t).as_secs());
         let elapsed_secs = match phase {
             TimerPhase::Setup => 0,
-            TimerPhase::Talk => self
-                .timer_started_at
-                .expect("Talk phase implies timer_started_at is set")
-                .elapsed()
-                .as_secs(),
-            TimerPhase::Qa => self
-                .qa_started_at
-                .expect("Qa phase implies qa_started_at is set")
-                .elapsed()
-                .as_secs(),
+            TimerPhase::Talk => since(self.timer_started_at),
+            TimerPhase::Qa => since(self.qa_started_at),
         };
         TimerSnapshot {
             phase,
@@ -219,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn next_advances_through_build_frames_before_advancing_the_slide_index() {
+    fn test_next_advances_through_build_frames_before_advancing_the_slide_index() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
         assert_eq!((state.current_index(), state.current_frame()), (0, 0));
 
@@ -230,10 +239,11 @@ mod tests {
         assert_eq!((state.current_index(), state.current_frame()), (1, 0), "no more frames on slide 0 -> advance to slide 1, frame reset to 0");
 
         assert!(!state.next(), "last slide, last frame -> no further movement");
+        Ok(())
     }
 
     #[test]
-    fn prev_retreats_through_build_frames_before_retreating_the_slide_index() {
+    fn test_prev_retreats_through_build_frames_before_retreating_the_slide_index() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
         state.next();
         state.next();
@@ -241,6 +251,7 @@ mod tests {
 
         assert!(state.prev());
         assert_eq!((state.current_index(), state.current_frame()), (0, 1), "back onto slide 0's last frame, not frame 0");
+        Ok(())
     }
 
     fn web_deck(pages: u32) -> Deck {
@@ -258,26 +269,28 @@ mod tests {
     }
 
     #[test]
-    fn next_steps_through_a_live_pages_reported_clicks_before_leaving_it() {
+    fn test_next_steps_through_a_live_pages_reported_clicks_before_leaving_it() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(web_deck(2), 0, 0);
         state.set_web_clicks(0, 2);
 
         let steps: Vec<_> = (0..3).map(|_| { state.next(); (state.current_index(), state.current_frame()) }).collect();
 
         assert_eq!(steps, [(0, 1), (0, 2), (1, 0)]);
+        Ok(())
     }
 
     #[test]
-    fn a_live_page_with_unreported_clicks_is_a_single_step() {
+    fn test_live_page_with_unreported_clicks_is_a_single_step() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(web_deck(2), 0, 0);
 
         state.next();
 
         assert_eq!((state.current_index(), state.current_frame()), (1, 0));
+        Ok(())
     }
 
     #[test]
-    fn fewer_clicks_reported_for_the_current_page_pull_its_frame_back() {
+    fn test_fewer_clicks_reported_for_the_current_page_pull_its_frame_back() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(web_deck(1), 0, 0);
         state.set_web_clicks(0, 3);
         state.next();
@@ -286,10 +299,11 @@ mod tests {
         state.set_web_clicks(0, 1);
 
         assert_eq!(state.current_frame(), 1);
+        Ok(())
     }
 
     #[test]
-    fn go_to_resets_the_frame_to_zero() {
+    fn test_go_to_resets_the_frame_to_zero() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_with_a_two_frame_slide(), 0, 0);
         state.next();
         assert_eq!(state.current_frame(), 1);
@@ -297,6 +311,7 @@ mod tests {
         state.go_to(1);
 
         assert_eq!(state.current_frame(), 0, "jumping to a slide by index always starts at its first frame");
+        Ok(())
     }
 
     fn deck_of(n: usize) -> Deck {
@@ -314,14 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn starts_on_the_first_slide() {
+    fn test_starts_on_the_first_slide() -> Result<(), Box<dyn std::error::Error>> {
         let state = PresentationState::new(deck_of(3), 1200, 300);
         assert_eq!(state.current_index(), 0);
         assert_eq!(state.slide_count(), 3);
+        Ok(())
     }
 
     #[test]
-    fn next_advances_and_returns_true_until_the_last_slide() {
+    fn test_next_advances_and_returns_true_until_the_last_slide() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(3), 1200, 300);
         assert!(state.next());
         assert_eq!(state.current_index(), 1);
@@ -329,37 +345,42 @@ mod tests {
         assert_eq!(state.current_index(), 2);
         assert!(!state.next(), "next() past the last slide should return false");
         assert_eq!(state.current_index(), 2, "index must not move past the last slide");
+        Ok(())
     }
 
     #[test]
-    fn prev_retreats_and_returns_false_at_the_first_slide() {
+    fn test_prev_retreats_and_returns_false_at_the_first_slide() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(3), 1200, 300);
         assert!(!state.prev(), "prev() at the first slide should return false");
         assert_eq!(state.current_index(), 0);
         state.next();
         assert!(state.prev());
         assert_eq!(state.current_index(), 0);
+        Ok(())
     }
 
     #[test]
-    fn go_to_clamps_to_valid_range() {
+    fn test_go_to_clamps_to_valid_range() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(3), 1200, 300);
         assert!(state.go_to(2));
         assert_eq!(state.current_index(), 2);
         assert!(!state.go_to(5), "out-of-range index should be rejected");
         assert_eq!(state.current_index(), 2, "index must not change on rejected go_to");
+        Ok(())
     }
 
     #[test]
-    fn next_slide_is_none_on_the_last_slide() {
+    fn test_next_slide_is_none_on_the_last_slide() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(2), 1200, 300);
-        assert!(state.next_slide().is_some());
+        state.next_slide().ok_or("the first of two slides must have a next one")?;
         state.next();
-        assert!(state.next_slide().is_none());
+        let after_last = state.next_slide();
+        assert!(after_last.is_none(), "got {after_last:?}");
+        Ok(())
     }
 
     #[test]
-    fn timer_starts_in_setup_phase_with_no_elapsed_time_and_no_qa_budget() {
+    fn test_timer_starts_in_setup_phase_with_no_elapsed_time_and_no_qa_budget() -> Result<(), Box<dyn std::error::Error>> {
         let state = PresentationState::new(deck_of(1), 1200, 300);
         let snap = state.timer_snapshot();
         assert_eq!(snap.phase, TimerPhase::Setup);
@@ -367,73 +388,79 @@ mod tests {
         assert_eq!(snap.qa_duration_secs, 300);
         assert_eq!(snap.elapsed_secs, 0);
         assert_eq!(snap.qa_budget_secs, None);
+        Ok(())
     }
 
     #[test]
-    fn start_timer_moves_to_talk_phase() {
+    fn test_start_timer_moves_to_talk_phase() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(1), 1200, 300);
         state.start_timer();
         assert_eq!(state.timer_phase(), TimerPhase::Talk);
+        Ok(())
     }
 
     #[test]
-    fn start_timer_is_idempotent_and_does_not_reset_the_clock() {
+    fn test_start_timer_is_idempotent_and_does_not_reset_the_clock() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(1), 1200, 300);
-        state.start_timer();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        state.start_timer(); // second call must be a no-op
+        let t0 = Duration::from_secs(5);
+        state.start_timer_at(t0);
+        state.start_timer_at(t0 + Duration::from_millis(1100)); // second call must be a no-op
         assert_eq!(
-            state.timer_snapshot().elapsed_secs,
+            state.timer_snapshot_at(t0 + Duration::from_millis(1100)).elapsed_secs,
             1,
             "a second start_timer() call must not push started_at forward"
         );
+        Ok(())
     }
 
     #[test]
-    fn start_qa_before_start_timer_does_not_panic_and_charges_zero_overtime() {
+    fn test_start_qa_before_start_timer_does_not_panic_and_charges_zero_overtime() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(1), 1200, 300);
         state.start_qa();
         let snap = state.timer_snapshot();
         assert_eq!(snap.phase, TimerPhase::Qa);
         assert_eq!(snap.qa_budget_secs, Some(300), "no talk time elapsed means no overtime to deduct");
+        Ok(())
     }
 
     #[test]
-    fn start_qa_deducts_overtime_from_the_qa_budget() {
+    fn test_start_qa_deducts_overtime_from_the_qa_budget() -> Result<(), Box<dyn std::error::Error>> {
         // talk_duration_secs = 0 means any elapsed time at all is overtime.
         let mut state = PresentationState::new(deck_of(1), 0, 300);
-        state.start_timer();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        state.start_qa();
+        let t0 = Duration::from_secs(5);
+        state.start_timer_at(t0);
+        state.start_qa_at(t0 + Duration::from_millis(1100));
         assert_eq!(
             state.timer_snapshot().qa_budget_secs,
             Some(299),
             "1s of overtime against a 0s talk budget should shave 1s off the 300s QA budget"
         );
+        Ok(())
     }
 
     #[test]
-    fn start_qa_saturates_the_budget_at_zero_when_overtime_exceeds_qa_duration() {
+    fn test_start_qa_saturates_the_budget_at_zero_when_overtime_exceeds_qa_duration() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(1), 0, 0);
-        state.start_timer();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        state.start_qa();
+        let t0 = Duration::from_secs(5);
+        state.start_timer_at(t0);
+        state.start_qa_at(t0 + Duration::from_millis(1100));
         assert_eq!(state.timer_snapshot().qa_budget_secs, Some(0));
+        Ok(())
     }
 
     #[test]
-    fn start_qa_is_idempotent_and_does_not_recompute_the_budget() {
+    fn test_start_qa_is_idempotent_and_does_not_recompute_the_budget() -> Result<(), Box<dyn std::error::Error>> {
         let mut state = PresentationState::new(deck_of(1), 0, 300);
-        state.start_timer();
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        state.start_qa();
+        let t0 = Duration::from_secs(5);
+        state.start_timer_at(t0);
+        state.start_qa_at(t0 + Duration::from_millis(1100));
         let first_budget = state.timer_snapshot().qa_budget_secs;
-        std::thread::sleep(std::time::Duration::from_millis(1100));
-        state.start_qa(); // second call must be a no-op
+        state.start_qa_at(t0 + Duration::from_millis(2200)); // second call must be a no-op
         assert_eq!(
             state.timer_snapshot().qa_budget_secs,
             first_budget,
             "a second start_qa() call must not recompute the budget from more elapsed time"
         );
+        Ok(())
     }
 }
