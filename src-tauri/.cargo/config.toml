@@ -1,0 +1,6 @@
+# Everything the build needs from outside crates.io lives in this repository,
+# so a fresh Mac builds with no downloads beyond `npm ci` and cargo's own.
+[env]
+# V8 for the chart renderer (charming → deno_core), prebuilt per Mac
+# architecture: vendor/rusty_v8/v<version>/librusty_v8_release_<target>.a.gz
+RUSTY_V8_MIRROR = { value = "../vendor/rusty_v8", relative = true }

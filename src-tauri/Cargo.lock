@@ -4222,7 +4222,6 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 [[package]]
 name = "pptx2html-core"
 version = "2.0.1"
-source = "git+https://github.com/kim62210/pptx2html-turbo?tag=v2.0.1#52ea6eaae4fa2628331a095009930469299ff7e8"
 dependencies = [
  "base64 0.22.1",
  "log",
