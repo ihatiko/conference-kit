@@ -154,17 +154,15 @@ pub fn format_number(
     let text = match format.format_type {
         DECIMAL_FORMAT => decimal(magnitude, places, grouped, symbols),
         CURRENCY_FORMAT => {
-            let code = format.currency_code();
-            let symbol = symbols.currency_symbols.iter().find(|c| c.code == code).map_or(code, |c| c.symbol.as_str());
-            affixed(&decimal(magnitude, places, grouped, symbols), symbols.currency_pattern(), symbol)
+            // an accounting symbol at the cell's edge is drawn by the table
+            let symbol = if accounting_symbol(format, symbols).is_some() { "" } else { currency_symbol(format, symbols) };
+            affixed(&decimal(magnitude, places, grouped, symbols), symbols.currency_pattern(), symbol).trim().to_owned()
         }
         PERCENT_FORMAT => affixed(&decimal(magnitude * 100.0, places, grouped, symbols), symbols.percent_pattern(), ""),
         SCIENTIFIC_FORMAT => scientific(magnitude, places, symbols),
         FRACTION_FORMAT => fraction(magnitude, format.fraction_accuracy()),
         _ => return plain,
     };
-    // shortcut: accounting style only brackets negatives — Keynote also pushes
-    // the currency symbol to the cell's edge; upgrade when a deck shows one.
     let brackets =
         format.negative_style() >= 2 || format.format_type == CURRENCY_FORMAT && format.use_accounting_style();
     let text = match (value < 0.0, brackets) {
@@ -173,6 +171,22 @@ pub fn format_number(
         (true, false) => format!("{}{text}", symbols.minus_sign()),
     };
     (text, value < 0.0 && format.negative_style() % 2 == 1)
+}
+
+fn currency_symbol<'s>(format: &'s FormatStructArchive, symbols: &'s FormattingSymbolsArchive) -> &'s str {
+    let code = format.currency_code();
+    symbols.currency_symbols.iter().find(|c| c.code == code).map_or(code, |c| c.symbol.as_str())
+}
+
+/// The currency symbol an accounting format puts at the cell's left edge,
+/// the number staying at the right: where the deck's language writes the
+/// symbol before the number ("$ … 1,234.50"). Where it follows the number
+/// ("1 234,50 ₽") it stays beside it, as Keynote shows it.
+pub fn accounting_symbol(format: &FormatStructArchive, symbols: &FormattingSymbolsArchive) -> Option<String> {
+    let pattern = symbols.currency_pattern().split(';').next().unwrap_or_default();
+    let leads = pattern.find('¤').is_some_and(|at| pattern.find(['#', '0']).is_some_and(|number| at < number));
+    (format.format_type == CURRENCY_FORMAT && format.use_accounting_style() && leads)
+        .then(|| currency_symbol(format, symbols).to_owned())
 }
 
 /// `value` (not negative) with `places` decimals (`None`: as many as it
@@ -352,9 +366,9 @@ const MILLISECOND: u32 = 32;
 
 /// A duration in its format's units and style: 0 "1:02:03", 1 "1h 2m 3s",
 /// 2 "1 hour 2 minutes 3 seconds". Without a format: automatic units, style 1.
-/// shortcut: unit labels are English whatever the deck's language — upgrade
-/// when a deck shows a duration in another language.
-pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>) -> String {
+/// Unit labels are in the deck's language (`locale`, e.g. "ru_RU"), worded
+/// by macOS's own formatters as Keynote's are.
+pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>, locale: &str) -> String {
     if !seconds.is_finite() {
         return format!("{seconds}");
     }
@@ -383,11 +397,61 @@ pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>) -> St
             0 if i == 0 => format!("{amount}"),
             0 if unit == MILLISECOND => format!("{amount:03}"),
             0 => format!("{amount:02}"),
-            1 => format!("{amount}{short}"),
-            _ => format!("{amount} {long}{}", if amount == 1.0 { "" } else { "s" }),
+            style => unit_label(amount, unit, style == 1, locale)
+                .unwrap_or_else(|| if style == 1 { format!("{amount}{short}") } else { format!("{amount} {long}{}", if amount == 1.0 { "" } else { "s" }) }),
         });
     }
     out
+}
+
+/// `amount` of one duration unit worded in `locale`: abbreviated ("1 ч")
+/// or in full ("1 час"); `None` off macOS or when the formatter declines.
+#[cfg(target_os = "macos")]
+fn unit_label(amount: f64, unit: u32, abbreviated: bool, locale: &str) -> Option<String> {
+    use objc2::AllocAnyThread;
+    use objc2_foundation::{
+        NSCalendar, NSCalendarIdentifierGregorian, NSCalendarUnit, NSDateComponentsFormatter,
+        NSDateComponentsFormatterUnitsStyle, NSFormattingUnitStyle, NSLocale, NSMeasurement,
+        NSMeasurementFormatter, NSMeasurementFormatterUnitOptions, NSString, NSUnitDuration,
+    };
+    let locale = NSLocale::localeWithLocaleIdentifier(&NSString::from_str(locale));
+    if unit == MILLISECOND {
+        let formatter = NSMeasurementFormatter::new();
+        formatter.setLocale(Some(&locale));
+        formatter.setUnitOptions(NSMeasurementFormatterUnitOptions::ProvidedUnit);
+        formatter.setUnitStyle(if abbreviated { NSFormattingUnitStyle::Short } else { NSFormattingUnitStyle::Long });
+        let milliseconds = NSUnitDuration::milliseconds();
+        let unit: &objc2_foundation::NSUnit = &milliseconds;
+        let measurement = NSMeasurement::<objc2_foundation::NSUnit>::initWithDoubleValue_unit(NSMeasurement::alloc(), amount, unit);
+        // SAFETY: the type parameter only exists on the Rust side (it is one
+        // NSMeasurement object), and a duration is a unit this formatter formats.
+        let untyped = unsafe { &*(&*measurement as *const NSMeasurement<objc2_foundation::NSUnit> as *const NSMeasurement) };
+        return Some(unsafe { formatter.stringFromMeasurement(untyped) }.to_string());
+    }
+    let (calendar_unit, size) = match unit {
+        1 => (NSCalendarUnit::WeekOfMonth, 604_800.0),
+        2 => (NSCalendarUnit::Day, 86_400.0),
+        4 => (NSCalendarUnit::Hour, 3600.0),
+        8 => (NSCalendarUnit::Minute, 60.0),
+        _ => (NSCalendarUnit::Second, 1.0),
+    };
+    // SAFETY: a constant Foundation provides.
+    let calendar = NSCalendar::calendarWithIdentifier(unsafe { NSCalendarIdentifierGregorian })?;
+    calendar.setLocale(Some(&locale));
+    let formatter = NSDateComponentsFormatter::new();
+    formatter.setCalendar(Some(&calendar));
+    formatter.setAllowedUnits(calendar_unit);
+    formatter.setUnitsStyle(if abbreviated {
+        NSDateComponentsFormatterUnitsStyle::Abbreviated
+    } else {
+        NSDateComponentsFormatterUnitsStyle::Full
+    });
+    formatter.stringFromTimeInterval(amount * size).map(|s| s.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unit_label(_: f64, _: u32, _: bool, _: &str) -> Option<String> {
+    None
 }
 
 /// Keynote's "Automatic" units: from the largest unit the value reaches
@@ -615,7 +679,12 @@ mod tests {
         assert_eq!(text(-3.0, &currency("USD"), &en()), "-$3.00");
         assert_eq!(text(1234.5, &currency("RUB"), &ru()), "1\u{a0}234,50\u{a0}₽");
         assert_eq!(text(1.0, &currency("CHF"), &en()), "CHF1.00", "no symbol: the code");
-        assert_eq!(text(-3.0, &accounting, &en()), "($3.00)");
+        // accounting: the symbol goes to the cell's left edge, the number keeps the right
+        assert_eq!(text(-3.0, &accounting, &en()), "(3.00)");
+        assert_eq!(accounting_symbol(&accounting, &en()).as_deref(), Some("$"));
+        let rub = FormatStructArchive { use_accounting_style: Some(true), ..currency("RUB") };
+        assert_eq!(accounting_symbol(&rub, &ru()), None, "a symbol after the number stays beside it");
+        assert_eq!(text(-3.0, &rub, &ru()), "(3,00\u{a0}₽)");
     }
 
     #[test]
@@ -676,12 +745,14 @@ mod tests {
         };
         let auto = FormatStructArchive { use_automatic_duration_units: Some(true), ..duration(2, 4, 16) };
 
-        assert_eq!(format_duration(3723.0, Some(&duration(0, 4, 16))), "1:02:03");
-        assert_eq!(format_duration(3723.0, Some(&duration(1, 4, 16))), "1h 2m 3s");
-        assert_eq!(format_duration(3723.0, Some(&duration(2, 4, 16))), "1 hour 2 minutes 3 seconds");
-        assert_eq!(format_duration(3.5, Some(&duration(0, 16, 32))), "3.500");
-        assert_eq!(format_duration(-90.0, Some(&duration(1, 8, 8))), "-2m");
-        assert_eq!(format_duration(90.0, None), "1m 30s");
-        assert_eq!(format_duration(7200.0, Some(&auto)), "2 hours");
+        assert_eq!(format_duration(3723.0, Some(&duration(0, 4, 16)), "en_US"), "1:02:03");
+        assert_eq!(format_duration(3723.0, Some(&duration(1, 4, 16)), "en_US"), "1h 2m 3s");
+        assert_eq!(format_duration(3723.0, Some(&duration(2, 4, 16)), "en_US"), "1 hour 2 minutes 3 seconds");
+        assert_eq!(format_duration(3.5, Some(&duration(0, 16, 32)), "en_US"), "3.500");
+        assert_eq!(format_duration(-90.0, Some(&duration(1, 8, 8)), "en_US"), "-2m");
+        assert_eq!(format_duration(90.0, None, "en_US"), "1m 30s");
+        assert_eq!(format_duration(7200.0, Some(&auto), "en_US"), "2 hours");
+        assert_eq!(format_duration(3723.0, Some(&duration(2, 4, 16)), "ru_RU"), "1 час 2 минуты 3 секунды");
+        assert_eq!(format_duration(3.5, Some(&duration(2, 16, 32)), "ru_RU"), "3 секунды 500 миллисекунд");
     }
 }

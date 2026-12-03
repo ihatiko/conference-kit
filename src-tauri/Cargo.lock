@@ -4253,6 +4253,8 @@ dependencies = [
  "charming",
  "harfrust",
  "image",
+ "objc2",
+ "objc2-foundation",
  "pdfium-render",
  "pptx2html-core",
  "printpdf",

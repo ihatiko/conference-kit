@@ -53,6 +53,11 @@ harfrust = "0.12"
 [features]
 wdio-e2e = ["dep:tauri-plugin-wdio-webdriver", "dep:tauri-plugin-wdio"]
 
+# macOS's own formatters word table durations in the deck's language
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSCalendar", "NSDateComponentsFormatter", "NSFormatter", "NSLocale", "NSMeasurement", "NSMeasurementFormatter", "NSUnit", "NSString", "NSObject", "NSDate"] }
+
 [dev-dependencies]
 printpdf = "0.7"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

@@ -718,13 +718,14 @@ impl<'a> Renderer<'a> {
         let strings = self.data_list(store.string_table.identifier);
         let styles = self.data_list(store.style_table.identifier);
         let formats = self.data_list(store.cell_format_table.as_ref().unwrap_or(&store.format_table).identifier);
-        let symbols = self
+        let document = self
             .by_id
             .values()
             .find(|m| m.message_type == message_type::DOCUMENT)
             .and_then(|m| schema::kn::DocumentArchive::decode(m.payload.as_slice()).ok())
-            .and_then(|d| d.super_.super_.formatting_symbols)
-            .unwrap_or_default();
+            .map(|d| d.super_.super_);
+        let locale = document.as_ref().and_then(|d| d.locale_identifier.clone()).unwrap_or_else(|| "en_US".into());
+        let symbols = document.and_then(|d| d.formatting_symbols).unwrap_or_default();
         let banded_fill = self
             .inherited(model.table_style.identifier, |m| {
                 (m.message_type == message_type::TABLE_STYLE).then_some(())?;
@@ -796,7 +797,7 @@ impl<'a> Renderer<'a> {
                     }
                     Some(tables::CellValue::Number(value)) => tables::format_number(*value, format, &symbols),
                     Some(tables::CellValue::Date(seconds)) => (tables::format_date(*seconds, format, &symbols), false),
-                    Some(tables::CellValue::Duration(seconds)) => (tables::format_duration(*seconds, format), false),
+                    Some(tables::CellValue::Duration(seconds)) => (tables::format_duration(*seconds, format, &locale), false),
                     Some(tables::CellValue::Unsupported(kind)) => {
                         out.push(Err(ConversionWarning(format!(
                             "table {id} cell ({row}, {column}) has value type {kind}, which is not rendered"
@@ -815,11 +816,32 @@ impl<'a> Renderer<'a> {
                     height: height - pad_top - padding.bottom.unwrap_or(0.0),
                     valign: Align::from_vertical(cell_props.vertical_alignment),
                 };
+                // An accounting format holds its currency symbol at the cell's
+                // left edge and the number at the right.
+                let edge = match (cell.map(|c| &c.value), format) {
+                    (Some(tables::CellValue::Number(_)), Some(format)) => tables::accounting_symbol(format, &symbols),
+                    _ => None,
+                };
+                let cell_style = |align: Option<Align>| {
+                    let mut style = self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None });
+                    if let Some(align) = align {
+                        style.align = align;
+                    }
+                    style
+                };
+                if let Some(symbol) = &edge {
+                    out.push(Ok(render_text_block(
+                        &split_into_runs(symbol, None, None),
+                        |_| cell_style(Some(Align::Start)),
+                        &text_area,
+                        &font_width,
+                    )));
+                }
                 let runs = split_into_runs(&text, None, None);
                 out.push(Ok(render_text_block(
                     &runs,
                     |_| {
-                        let mut style = self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None });
+                        let mut style = cell_style(edge.as_ref().map(|_| Align::End));
                         if red {
                             style.chars.get_or_insert_default().font_color = Some(schema::tsp::Color {
                                 model: schema::tsp::color::ColorModel::Rgb as i32,
