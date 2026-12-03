@@ -517,25 +517,26 @@ impl<'a> Renderer<'a> {
             size: Some(schema::tsp::Size { width, height }),
             ..Default::default()
         };
-        let base = render_shape(&canvas, Some(fill.as_ref().unwrap_or(&white)), None, None);
+        let base = render_shape(&canvas, None, Some(fill.as_ref().unwrap_or(&white)), None, None);
         let picture = self.image_fill("slide background", fill.as_ref(), Some(&canvas))?;
         Ok(SvgFragment(base.0 + &picture.map_or_else(String::new, |p| p.0)))
     }
 
-    /// The shape's rectangle; an image fill's picture goes in its frame,
-    /// under the rectangle's stroke.
+    /// The shape's outline; an image fill's picture goes in its frame,
+    /// under the outline's stroke.
     fn shape_fragment(&self, shape: &schema::tsd::ShapeArchive) -> Result<SvgFragment, PipelineError> {
         let style = shape.style.as_ref().and_then(|r| self.shape_style(r.identifier));
         let fill = style.as_ref().and_then(|s| s.fill.as_ref());
         let default_geometry = schema::tsd::GeometryArchive::default();
-        let rect = render_shape(
+        let drawn = render_shape(
             shape.super_.geometry.as_ref().unwrap_or(&default_geometry),
+            shape.pathsource.as_ref(),
             fill,
             style.as_ref().and_then(|s| s.stroke.as_ref()),
             style.as_ref().and_then(|s| s.opacity).filter(|o| *o < 1.0),
         );
         let picture = self.image_fill("shape image fill", fill, shape.super_.geometry.as_ref())?;
-        Ok(SvgFragment(picture.map_or_else(String::new, |p| p.0) + &rect.0))
+        Ok(SvgFragment(picture.map_or_else(String::new, |p| p.0) + &drawn.0))
     }
 
     fn render_image_drawable(&self, id: u64) -> Result<SvgFragment, PipelineError> {
@@ -700,7 +701,7 @@ impl<'a> Renderer<'a> {
                     size: Some(schema::tsp::Size { width, height }),
                     ..Default::default()
                 };
-                out.push(Ok(render_shape(&area, cell_props.cell_fill.as_ref(), None, None)));
+                out.push(Ok(render_shape(&area, None, cell_props.cell_fill.as_ref(), None, None)));
 
                 let text = match cell.map(|c| &c.value) {
                     Some(tables::CellValue::Text(key)) => {

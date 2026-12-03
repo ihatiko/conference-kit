@@ -15,8 +15,11 @@ pub fn css_color(color: &schema::tsp::Color) -> String {
     }
 }
 
+/// A shape in its frame: its outline (see `outline`), filled, stroked and
+/// rotated as its style and geometry say.
 pub fn render_shape(
     geometry: &schema::tsd::GeometryArchive,
+    path: Option<&schema::tsd::PathSourceArchive>,
     fill: Option<&schema::tsd::FillArchive>,
     stroke: Option<&schema::tsd::StrokeArchive>,
     opacity: Option<f32>,
@@ -27,7 +30,7 @@ pub fn render_shape(
     let h = geometry.size.as_ref().map(|s| s.height).unwrap_or(0.0);
     let angle = geometry.angle.unwrap_or(0.0);
 
-    let mut attrs = format!(r#"x="{x}" y="{y}" width="{w}" height="{h}""#);
+    let mut attrs = String::new();
 
     // An omitted `fill` attribute does NOT mean "unfilled" in SVG — it means
     // black. Keynote slides are full of unfilled shapes (text placeholders
@@ -51,7 +54,9 @@ pub fn render_shape(
     let empty = schema::tsd::stroke_pattern_archive::StrokePatternType::TsdEmptyPattern as i32;
     if let Some(stroke) = stroke.filter(|s| s.pattern.as_ref().and_then(|p| p.r#type) != Some(empty)) {
         if let Some(color) = &stroke.color {
-            attrs.push_str(&format!(r#" stroke="{}" stroke-width="{}""#, css_color(color), stroke.width.unwrap_or(1.0)));
+            let width = stroke.width.unwrap_or(1.0);
+            attrs.push_str(&format!(r#" stroke="{}" stroke-width="{width}""#, css_color(color)));
+            attrs.push_str(&dash_attrs(stroke, width));
         }
     }
 
@@ -59,13 +64,93 @@ pub fn render_shape(
         attrs.push_str(&format!(r#" opacity="{opacity}""#));
     }
 
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let mut transform = String::new();
     if angle != 0.0 {
-        let cx = x + w / 2.0;
-        let cy = y + h / 2.0;
-        attrs.push_str(&format!(r#" transform="rotate({angle} {cx} {cy})""#));
+        transform.push_str(&format!("rotate({angle} {cx} {cy})"));
+    }
+    let flip = |on: Option<bool>| if on == Some(true) { -1.0 } else { 1.0 };
+    let (sx, sy) = path.map_or((1.0, 1.0), |p| (flip(p.horizontal_flip), flip(p.vertical_flip)));
+    if (sx, sy) != (1.0, 1.0) {
+        transform.push_str(&format!(" translate({cx} {cy}) scale({sx} {sy}) translate({} {})", -cx, -cy));
+    }
+    if !transform.is_empty() {
+        attrs.push_str(&format!(r#" transform="{}""#, transform.trim_start()));
     }
 
-    SvgFragment(format!("{defs}<rect {attrs}/>"))
+    SvgFragment(format!("{defs}{}{attrs}/>", outline(path, x, y, w, h)))
+}
+
+/// The opening of the SVG element tracing a shape's outline in its frame:
+/// its bezier path (points given in the path's natural size, scaled to the
+/// frame), a rounded rectangle, or — with no outline, or a kind this
+/// renderer does not draw — the frame itself.
+/// shortcut: point shapes (arrows, star, plus), polygons, chevrons,
+/// callouts and editable paths draw as the frame — add them when a deck
+/// shows one.
+fn outline(path: Option<&schema::tsd::PathSourceArchive>, x: f32, y: f32, w: f32, h: f32) -> String {
+    let rect = |radius: f32| {
+        let corners = if radius > 0.0 { format!(r#" rx="{radius}" ry="{radius}""#) } else { String::new() };
+        format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}"{corners}"#)
+    };
+    let Some(path) = path else { return rect(0.0) };
+    let bezier = path
+        .bezier_path_source
+        .as_ref()
+        .or(path.connection_line_path_source.as_ref().map(|c| &c.super_));
+    if let Some((bezier, elements)) = bezier.and_then(|b| Some((b, &b.path.as_ref()?.elements))) {
+        let natural = bezier.natural_size.unwrap_or(schema::tsp::Size { width: w, height: h });
+        let scale = |frame: f32, natural: f32| if natural > 0.0 { frame / natural } else { 1.0 };
+        let (sx, sy) = (scale(w, natural.width), scale(h, natural.height));
+        use schema::tsp::path::ElementType;
+        let d: Vec<String> = elements
+            .iter()
+            .map(|element| {
+                let command = match ElementType::try_from(element.r#type) {
+                    Ok(ElementType::MoveTo) => "M",
+                    Ok(ElementType::LineTo) => "L",
+                    Ok(ElementType::QuadCurveTo) => "Q",
+                    Ok(ElementType::CurveTo) => "C",
+                    _ => "Z",
+                };
+                let points: Vec<String> =
+                    element.points.iter().map(|p| format!("{} {}", x + p.x * sx, y + p.y * sy)).collect();
+                format!("{command}{}", points.join(" "))
+            })
+            .collect();
+        return format!(r#"<path d="{}""#, d.join(" "));
+    }
+    let rounded = schema::tsd::scalar_path_source_archive::ScalarPathSourceType::KTsdRoundedRectangle as i32;
+    match &path.scalar_path_source {
+        Some(scalar) if scalar.r#type.unwrap_or(rounded) == rounded => {
+            rect(scalar.scalar.unwrap_or(0.0).min(w / 2.0).min(h / 2.0).max(0.0))
+        }
+        _ => rect(0.0),
+    }
+}
+
+/// A patterned stroke's dashes (pattern lengths are in stroke widths) and
+/// its line cap, as SVG attributes.
+fn dash_attrs(stroke: &schema::tsd::StrokeArchive, width: f32) -> String {
+    use schema::tsd::stroke_archive::LineCap;
+    use schema::tsd::stroke_pattern_archive::StrokePatternType;
+    let mut attrs = String::new();
+    if let Some(pattern) = stroke.pattern.as_ref().filter(|p| p.r#type == Some(StrokePatternType::TsdPattern as i32)) {
+        let count = (pattern.count.unwrap_or(0) as usize).min(pattern.pattern.len());
+        let dashes: Vec<String> = pattern.pattern[..count].iter().map(|d| (d * width).to_string()).collect();
+        if pattern.pattern[..count].iter().any(|d| *d > 0.0) {
+            attrs.push_str(&format!(r#" stroke-dasharray="{}""#, dashes.join(" ")));
+            if let Some(phase) = pattern.phase.filter(|p| *p != 0.0) {
+                attrs.push_str(&format!(r#" stroke-dashoffset="{}""#, phase * width));
+            }
+        }
+    }
+    match stroke.cap.and_then(|c| LineCap::try_from(c).ok()) {
+        Some(LineCap::RoundCap) => attrs.push_str(r#" stroke-linecap="round""#),
+        Some(LineCap::SquareCap) => attrs.push_str(r#" stroke-linecap="square""#),
+        _ => {}
+    }
+    attrs
 }
 
 /// A gradient as an SVG paint server spanning the box, and the `fill`
@@ -108,6 +193,97 @@ fn gradient_paint(gradient: &schema::tsd::GradientArchive, x: f32, y: f32, w: f3
 mod tests {
     use super::*;
 
+    /// `render_shape` with no outline: the frame rectangle.
+    fn render_shape_rect(
+        geometry: &schema::tsd::GeometryArchive,
+        fill: Option<&schema::tsd::FillArchive>,
+        stroke: Option<&schema::tsd::StrokeArchive>,
+        opacity: Option<f32>,
+    ) -> SvgFragment {
+        render_shape(geometry, None, fill, stroke, opacity)
+    }
+
+    fn bezier(points: &[(i32, &[(f32, f32)])], natural: (f32, f32)) -> schema::tsd::PathSourceArchive {
+        schema::tsd::PathSourceArchive {
+            bezier_path_source: Some(schema::tsd::BezierPathSourceArchive {
+                natural_size: Some(schema::tsp::Size { width: natural.0, height: natural.1 }),
+                path: Some(schema::tsp::Path {
+                    elements: points
+                        .iter()
+                        .map(|(kind, pts)| schema::tsp::path::Element {
+                            r#type: *kind,
+                            points: pts.iter().map(|(x, y)| schema::tsp::Point { x: *x, y: *y }).collect(),
+                        })
+                        .collect(),
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn stroke(width: f32) -> schema::tsd::StrokeArchive {
+        schema::tsd::StrokeArchive { color: Some(schema::tsp::Color::default()), width: Some(width), ..Default::default() }
+    }
+
+    #[test]
+    fn render_shape_draws_a_zero_height_line_as_a_scaled_path() {
+        // a 20-wide natural line stretched to a 40-wide frame at (10, 5)
+        let line = bezier(&[(1, &[(0.0, 0.0)]), (2, &[(20.0, 0.0)])], (20.0, 0.0));
+
+        let svg = render_shape(&geometry(10.0, 5.0, 40.0, 0.0, 0.0), Some(&line), None, Some(&stroke(2.0)), None).0;
+
+        assert!(svg.starts_with(r#"<path d="M10 5 L50 5" fill="none" stroke="#), "{svg}");
+    }
+
+    #[test]
+    fn render_shape_traces_curves_and_closes_the_path() {
+        let blob = bezier(&[(1, &[(0.0, 0.0)]), (4, &[(1.0, 0.0), (2.0, 1.0), (2.0, 2.0)]), (5, &[])], (2.0, 2.0));
+
+        let svg = render_shape(&geometry(0.0, 0.0, 2.0, 2.0, 0.0), Some(&blob), None, None, None).0;
+
+        assert!(svg.contains(r#"d="M0 0 C1 0 2 1 2 2 Z""#), "{svg}");
+    }
+
+    #[test]
+    fn render_shape_mirrors_a_flipped_outline_about_its_centre() {
+        let mut line = bezier(&[(1, &[(0.0, 0.0)]), (2, &[(10.0, 0.0)])], (10.0, 0.0));
+        line.horizontal_flip = Some(true);
+
+        let svg = render_shape(&geometry(0.0, 0.0, 10.0, 0.0, 0.0), Some(&line), None, None, None).0;
+
+        assert!(svg.contains(r#"transform="translate(5 0) scale(-1 1) translate(-5 -0)""#), "{svg}");
+    }
+
+    #[test]
+    fn render_shape_rounds_corners_no_further_than_half_the_short_side() {
+        let rounded = schema::tsd::PathSourceArchive {
+            scalar_path_source: Some(schema::tsd::ScalarPathSourceArchive { r#type: Some(0), scalar: Some(30.0), ..Default::default() }),
+            ..Default::default()
+        };
+
+        let svg = render_shape(&geometry(0.0, 0.0, 100.0, 40.0, 0.0), Some(&rounded), None, None, None).0;
+
+        assert!(svg.contains(r#"rx="20" ry="20""#), "{svg}");
+    }
+
+    #[test]
+    fn render_shape_dashes_a_patterned_stroke_in_stroke_widths() {
+        let dashed = schema::tsd::StrokeArchive {
+            pattern: Some(schema::tsd::StrokePatternArchive {
+                r#type: Some(schema::tsd::stroke_pattern_archive::StrokePatternType::TsdPattern as i32),
+                count: Some(2),
+                pattern: vec![4.0, 3.0, 0.0, 0.0],
+                ..Default::default()
+            }),
+            ..stroke(2.0)
+        };
+
+        let svg = render_shape_rect(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), None, Some(&dashed), None).0;
+
+        assert!(svg.contains(r#"stroke-dasharray="8 6""#), "{svg}");
+    }
+
     fn geometry(x: f32, y: f32, w: f32, h: f32, angle: f32) -> schema::tsd::GeometryArchive {
         schema::tsd::GeometryArchive {
             position: Some(schema::tsp::Point { x, y }),
@@ -119,7 +295,7 @@ mod tests {
 
     #[test]
     fn render_shape_emits_a_rect_at_the_geometry_position_and_size() {
-        let fragment = render_shape(&geometry(10.0, 20.0, 100.0, 50.0, 0.0), None, None, None);
+        let fragment = render_shape_rect(&geometry(10.0, 20.0, 100.0, 50.0, 0.0), None, None, None);
 
         assert!(fragment.0.contains(r#"x="10""#));
         assert!(fragment.0.contains(r#"y="20""#));
@@ -129,7 +305,7 @@ mod tests {
 
     #[test]
     fn render_shape_applies_rotation_as_a_transform_around_the_shape_center() {
-        let fragment = render_shape(&geometry(0.0, 0.0, 100.0, 50.0, 45.0), None, None, None);
+        let fragment = render_shape_rect(&geometry(0.0, 0.0, 100.0, 50.0, 45.0), None, None, None);
 
         assert!(fragment.0.contains("rotate(45"));
     }
@@ -148,7 +324,7 @@ mod tests {
             ..Default::default()
         };
 
-        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, None);
+        let fragment = render_shape_rect(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, None);
 
         assert!(fragment.0.contains("fill=\"rgb(255,0,0)\""));
     }
@@ -160,7 +336,7 @@ mod tests {
             ..Default::default()
         };
 
-        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, Some(0.5));
+        let fragment = render_shape_rect(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, Some(0.5));
 
         assert!(fragment.0.contains(r#"fill="rgba(255,0,0,0.25)""#), "{}", fragment.0);
         assert!(fragment.0.contains(r#"opacity="0.5""#), "{}", fragment.0);
@@ -183,7 +359,7 @@ mod tests {
             ..Default::default()
         };
 
-        let svg = render_shape(&geometry(10.0, 20.0, 100.0, 40.0, 0.0), Some(&fill), None, None).0;
+        let svg = render_shape_rect(&geometry(10.0, 20.0, 100.0, 40.0, 0.0), Some(&fill), None, None).0;
 
         // top to bottom through the box's centre column
         let number = |name: &str| -> f32 {
@@ -200,7 +376,7 @@ mod tests {
     fn render_shape_is_explicitly_unfilled_when_no_fill_is_given() {
         // Not merely "no fill attribute": SVG defaults an omitted fill to
         // black, which would paint a solid box over every text placeholder.
-        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), None, None, None);
+        let fragment = render_shape_rect(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), None, None, None);
 
         assert!(fragment.0.contains(r#"fill="none""#), "got {}", fragment.0);
     }
@@ -211,7 +387,7 @@ mod tests {
         // colour this renderer can use — still must not fall back to black.
         let fill = schema::tsd::FillArchive::default();
 
-        let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, None);
+        let fragment = render_shape_rect(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None, None);
 
         assert!(fragment.0.contains(r#"fill="none""#), "got {}", fragment.0);
     }
@@ -227,7 +403,7 @@ mod tests {
             ..Default::default()
         };
 
-        let fragment = render_shape(&schema::tsd::GeometryArchive::default(), None, Some(&stroke), None);
+        let fragment = render_shape_rect(&schema::tsd::GeometryArchive::default(), None, Some(&stroke), None);
 
         assert!(!fragment.0.contains("stroke="), "{}", fragment.0);
     }
