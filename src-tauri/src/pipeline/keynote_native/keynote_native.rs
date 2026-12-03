@@ -45,6 +45,7 @@ mod message_type {
     pub const IMAGE: u32 = 3005;
     pub const GROUP: u32 = 3008;
     pub const CHART_DRAWABLE: u32 = 5021;
+    pub const CHART_AXIS_NON_STYLE: u32 = 5027;
     pub const TABLE_INFO: u32 = 6000;
     pub const PACKAGE_METADATA: u32 = 11006;
     pub const SHOW: u32 = 2;
@@ -75,10 +76,6 @@ const STYLE_PROPERTIES_EXTENSION_FIELD: u32 = 10000;
 const CHART_SCALE: f32 = 2.0;
 /// Label size when the chart's axis style names none.
 const DEFAULT_CHART_LABEL_SIZE: f32 = 18.0;
-/// Keynote's default value axis: four steps from zero.
-/// shortcut: the per-axis "number of steps" setting is not read — read it
-/// when a deck uses another count.
-const KEYNOTE_VALUE_STEPS: u32 = 4;
 
 /// A size a real slide can have. The raster height follows the aspect
 /// ratio, so a file claiming 0.01×1000 pt would ask for a ~2-billion-pixel
@@ -850,6 +847,18 @@ impl<'a> Renderer<'a> {
         })
     }
 
+    /// An axis' steps, bounds and scale live in its non-style, through
+    /// that style's own inheritance chain; the axis style holds none of them.
+    fn axis_non_style(&self, id: u64) -> Option<generated::ChartAxisNonStyleArchive> {
+        self.inherited(id, |m| {
+            (m.message_type == message_type::CHART_AXIS_NON_STYLE).then_some(())?;
+            let s = schema::tsch::ChartAxisNonStyleArchive::decode(m.payload.as_slice()).ok()?;
+            let props = extension_bytes(&m.payload, STYLE_PROPERTIES_EXTENSION_FIELD)
+                .and_then(|b| generated::ChartAxisNonStyleArchive::decode(b).ok());
+            Some((s.super_.and_then(|s| s.parent).map(|r| r.identifier), props))
+        })
+    }
+
     /// The spec's "double rasterization": the chart is drawn to a PNG by
     /// `chart_render`, then embedded into the slide SVG as an ordinary
     /// image, so it rasterizes a second time with the rest of the slide.
@@ -910,7 +919,8 @@ impl<'a> Renderer<'a> {
         let k = CHART_SCALE.min(MAX_CHART_PX / full_w.max(full_h).max(1.0));
         spec.style.label_font = Some(((font_size * k) as f64, family));
         spec.style.plot_insets = Some([left, top, right, bottom].map(|m| (m * k) as f64));
-        spec.style.value_steps = Some(KEYNOTE_VALUE_STEPS);
+        let axis = chart.value_axis_nonstyles.first().and_then(|r| self.axis_non_style(r.identifier));
+        spec.style.value_axis = Some(charts::value_axis(&axis.unwrap_or_default()));
 
         // Propagates as ChartRenderFailed, untouched: a chart we recognized
         // and could not draw is a real failure. Turning it into a warning
@@ -920,16 +930,26 @@ impl<'a> Renderer<'a> {
     }
 }
 
-/// Protobuf merging — later bytes override scalars and merge nested
-/// messages — is exactly style inheritance, so a chain ordered base-first
-/// is encoded back to back and decoded once.
-/// shortcut: repeated fields concatenate instead of overriding; none of the
-/// properties the renderer reads are repeated.
+/// Style inheritance over a chain ordered base-first. A TSS property is
+/// atomic: whatever a later style sets replaces the earlier value whole —
+/// a nested message is not merged field by field, a repeated field is not
+/// appended to. Protobuf merging does both, so before each layer is
+/// appended, the fields it sets are cut from what came before, by number
+/// straight from the wire format; the result decodes once.
 fn merged<P: Message + Default>(chain: impl IntoIterator<Item = Option<P>>) -> Option<P> {
     let mut bytes = Vec::new();
     let mut any = false;
     for props in chain.into_iter().flatten() {
-        props.encode(&mut bytes).ok()?;
+        let layer = props.encode_to_vec();
+        let set: Vec<u32> = wire_fields(&layer)?.into_iter().map(|(tag, _)| tag).collect();
+        let kept: Vec<u8> = wire_fields(&bytes)?
+            .into_iter()
+            .filter(|(tag, _)| !set.contains(tag))
+            .flat_map(|(_, field)| field)
+            .copied()
+            .collect();
+        bytes = kept;
+        bytes.extend(layer);
         any = true;
     }
     any.then(|| P::decode(bytes.as_slice()).ok()).flatten()
@@ -977,6 +997,21 @@ fn group_transform(geometry: Option<&schema::tsd::GeometryArchive>, children: &[
         }
     }
     transform
+}
+
+/// Each top-level field of an encoded message: its number and its bytes,
+/// key included.
+fn wire_fields(mut buf: &[u8]) -> Option<Vec<(u32, &[u8])>> {
+    use prost::encoding::{decode_key, skip_field, DecodeContext};
+
+    let mut fields = Vec::new();
+    while !buf.is_empty() {
+        let start = buf;
+        let (tag, wire_type) = decode_key(&mut buf).ok()?;
+        skip_field(wire_type, tag, &mut buf, DecodeContext::default()).ok()?;
+        fields.push((tag, &start[..start.len() - buf.len()]));
+    }
+    Some(fields)
 }
 
 fn geometry_box(geometry: Option<&schema::tsd::GeometryArchive>) -> (f32, f32, f32, f32) {
@@ -1599,6 +1634,69 @@ mod tests {
         let payload = encoded(&shape(0.0, 0.0, 1.0, 1.0));
 
         assert!(extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD).is_none());
+    }
+
+    #[test]
+    fn merged_lets_a_child_replace_a_repeated_field_and_keeps_what_it_leaves_unset() {
+        let names = |rows: &[&str], columns: &[&str]| schema::tsch::ChartGridArchive {
+            row_name: rows.iter().map(|s| s.to_string()).collect(),
+            column_name: columns.iter().map(|s| s.to_string()).collect(),
+            grid_row: vec![],
+        };
+
+        let parent = names(&["a", "b"], &["x"]);
+        let child = names(&["c"], &[]);
+        let merged = merged([Some(parent), None, Some(child)]).unwrap();
+
+        assert_eq!(merged.row_name, vec!["c"]);
+        assert_eq!(merged.column_name, vec!["x"]);
+    }
+
+    #[test]
+    fn merged_takes_a_nested_message_whole_from_the_child() {
+        let color = |r: Option<f32>, g: Option<f32>| schema::tsp::Color { r, g, ..Default::default() };
+        let fill = |c| schema::tsd::FillArchive { color: Some(c), ..Default::default() };
+
+        let merged = merged([Some(fill(color(Some(1.0), Some(1.0)))), Some(fill(color(Some(0.5), None)))]).unwrap();
+
+        assert_eq!(merged.color, Some(color(Some(0.5), None)));
+    }
+
+    #[test]
+    fn axis_non_style_resolves_the_parent_chain() {
+        let non_style = |id: u64, parent: Option<u64>, props: generated::ChartAxisNonStyleArchive| {
+            let mut payload = encoded(&schema::tsch::ChartAxisNonStyleArchive {
+                super_: Some(schema::tss::StyleArchive {
+                    parent: parent.map(|identifier| schema::tsp::Reference { identifier, ..Default::default() }),
+                    ..Default::default()
+                }),
+            });
+            let props = encoded(&props);
+            prost::encoding::encode_key(STYLE_PROPERTIES_EXTENSION_FIELD, prost::encoding::WireType::LengthDelimited, &mut payload);
+            prost::encoding::encode_varint(props.len() as u64, &mut payload);
+            payload.extend_from_slice(&props);
+            RawMessage { identifier: id, message_type: message_type::CHART_AXIS_NON_STYLE, payload }
+        };
+        let number = |v: f64| Some(schema::tsch::ChartsNsNumberDoubleArchive { number_archive: Some(v) });
+        let archive = Archive {
+            messages: vec![
+                non_style(1, Some(2), generated::ChartAxisNonStyleArchive {
+                    tschchartaxisdefaultusermax: number(50.0),
+                    ..Default::default()
+                }),
+                non_style(2, None, generated::ChartAxisNonStyleArchive {
+                    tschchartaxisvaluenumberofmajorgridlines: Some(5),
+                    tschchartaxisdefaultusermax: number(10.0),
+                    ..Default::default()
+                }),
+            ],
+        };
+        let renderer = Renderer::new(Path::new("chart.key"), &archive);
+
+        let props = renderer.axis_non_style(1).unwrap();
+
+        assert_eq!(props.tschchartaxisvaluenumberofmajorgridlines, Some(5));
+        assert_eq!(props.tschchartaxisdefaultusermax.and_then(|n| n.number_archive), Some(50.0));
     }
 
     fn fixture(name: &str) -> std::path::PathBuf {
