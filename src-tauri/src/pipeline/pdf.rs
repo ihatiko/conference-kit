@@ -12,6 +12,20 @@ pub fn is_portrait(width_pts: f32, height_pts: f32) -> bool {
     height_pts > width_pts
 }
 
+/// A LaTeX Beamer page made with `show notes on second screen=right`: the
+/// slide on the left half, its notes page on the right. Two 4:3 slides side
+/// by side are 2.67 wide per unit of height; a single slide is at most 1.78.
+/// Spec: docs/superpowers/specs/2026-12-03-beamer-notes-pdf-design.md
+/// shortcut: only notes on the right (Beamer's default); left/top/bottom
+/// when a real deck needs them.
+fn is_beamer_with_notes_on_the_right(creator: &str, width_pts: f32, height_pts: f32) -> bool {
+    creator.contains("Beamer") && width_pts > 2.4 * height_pts
+}
+
+/// The top of a Beamer notes page is its frame title, date and a slide
+/// miniature, not notes.
+const BEAMER_NOTES_HEADER_FRACTION: f32 = 0.24;
+
 fn pdfium_arch_dir() -> &'static str {
     if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
 }
@@ -75,20 +89,40 @@ pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
         .load_pdf_from_file(path, None)
         .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?;
 
+    let creator = document
+        .metadata()
+        .get(PdfDocumentMetadataTagType::Creator)
+        .map(|tag| tag.value().to_owned())
+        .unwrap_or_default();
     let render_config = PdfRenderConfig::new()
         .set_target_width(1920)
+        .set_maximum_height(1920);
+    // the slide is half the page, so the page is drawn twice as wide
+    let split_render_config = PdfRenderConfig::new()
+        .set_target_width(3840)
         .set_maximum_height(1920);
 
     let mut slides = Vec::new();
     for page in document.pages().iter() {
-        let is_portrait = is_portrait(page.width().value, page.height().value);
+        let (width, height) = (page.width().value, page.height().value);
+        let split = is_beamer_with_notes_on_the_right(&creator, width, height);
 
         let bitmap = page
-            .render_with_config(&render_config)
+            .render_with_config(if split { &split_render_config } else { &render_config })
             .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?;
-        let image = bitmap
+        let mut image = bitmap
             .as_image()
             .map_err(|_| PipelineError::PdfRenderingFailed("bitmap-to-image failed".into()))?;
+        let mut notes = None;
+        if split {
+            image = image.crop_imm(0, 0, image.width() / 2, image.height());
+            let text = page
+                .text()
+                .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?;
+            let below_header = height * (1.0 - BEAMER_NOTES_HEADER_FRACTION);
+            let body = text.inside_rect(PdfRect::new_from_values(0.0, width / 2.0, below_header, width));
+            notes = Some(body.trim().replace("\r\n", "\n")).filter(|n| !n.is_empty());
+        }
 
         let mut png_bytes = Vec::new();
         image
@@ -97,8 +131,8 @@ pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
 
         slides.push(Slide {
             content: SlideContent::Image { base64_png: STANDARD.encode(png_bytes) },
-            notes: None,
-            is_probably_notes_export: is_portrait,
+            notes,
+            is_probably_notes_export: !split && is_portrait(width, height),
             overlays: Vec::new(),
         });
     }
@@ -155,14 +189,62 @@ mod tests {
         assert!(!slides[0].is_probably_notes_export, "landscape page flagged as notes export");
         assert!(slides[1].is_probably_notes_export, "portrait page not flagged as notes export");
         for slide in &slides {
-            assert!(slide.notes.is_none(), "PDF slides never carry structured notes");
+            assert!(slide.notes.is_none(), "an ordinary PDF carries no notes");
             match &slide.content {
                 SlideContent::Image { base64_png } => assert!(!base64_png.is_empty()),
-                SlideContent::Html { .. } | SlideContent::ImageFrames { .. } => {
+                SlideContent::Html { .. } | SlideContent::ImageFrames { .. } | SlideContent::Web { .. } => {
                     panic!("PDF slides must render as a single Image")
                 }
             }
         }
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn only_a_double_width_beamer_page_is_split() {
+        let creator = "LaTeX with Beamer class";
+        assert!(is_beamer_with_notes_on_the_right(creator, 907.09, 255.12), "two 16:9 slides");
+        assert!(is_beamer_with_notes_on_the_right(creator, 727.0, 272.0), "two 4:3 slides");
+        assert!(!is_beamer_with_notes_on_the_right(creator, 453.5, 255.12), "one 16:9 slide");
+        assert!(!is_beamer_with_notes_on_the_right("Keynote", 907.09, 255.12), "not Beamer");
+    }
+
+    #[test]
+    fn a_beamer_notes_page_shows_only_the_slide_and_reads_the_notes() {
+        use printpdf::{BuiltinFont, Color, Point, Rgb};
+
+        let dir = std::env::temp_dir().join(format!("presenter-kit-test-beamer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf_path = dir.join("beamer.pdf");
+        let (w, h) = (907.09_f32, 255.12_f32);
+        let mm = |pts: f32| Mm(pts * 0.352_778);
+        let (doc, page, layer) = PdfDocument::new("beamer", mm(w), mm(h), "layer");
+        let doc = doc.with_creator("LaTeX with Beamer class");
+        let layer = doc.get_page(page).get_layer(layer);
+        // the slide half is solid red
+        layer.set_fill_color(Color::Rgb(Rgb::new(1.0, 0.0, 0.0, None)));
+        let corner = |x: f32, y: f32| (Point::new(mm(x), mm(y)), false);
+        layer.add_polygon(printpdf::Polygon {
+            rings: vec![vec![corner(0.0, 0.0), corner(w / 2.0, 0.0), corner(w / 2.0, h), corner(0.0, h)]],
+            mode: printpdf::path::PaintMode::Fill,
+            winding_order: printpdf::path::WindingOrder::NonZero,
+        });
+        layer.set_fill_color(Color::Rgb(Rgb::new(0.0, 0.0, 0.0, None)));
+        let font = doc.add_builtin_font(BuiltinFont::Helvetica).unwrap();
+        layer.use_text("Frame title", 10.0, mm(w / 2.0 + 10.0), mm(h - 12.0), &font);
+        layer.use_text("Say hello first", 10.0, mm(w / 2.0 + 10.0), mm(h / 2.0), &font);
+        doc.save(&mut std::io::BufWriter::new(std::fs::File::create(&pdf_path).unwrap())).unwrap();
+
+        let slides = render_pdf(&pdf_path).unwrap();
+
+        assert_eq!(slides[0].notes.as_deref(), Some("Say hello first"));
+        assert!(!slides[0].is_probably_notes_export);
+        let SlideContent::Image { base64_png } = &slides[0].content else { panic!("PDF slides are images") };
+        let image = image::load_from_memory(&STANDARD.decode(base64_png).unwrap()).unwrap().to_rgb8();
+        assert_eq!(image.width(), 1920, "the slide half, at the usual slide width");
+        let right_edge = image.get_pixel(image.width() - 2, image.height() / 2).0;
+        assert_eq!(right_edge, [255, 0, 0], "nothing of the notes half on the slide");
 
         std::fs::remove_dir_all(&dir).ok();
     }
