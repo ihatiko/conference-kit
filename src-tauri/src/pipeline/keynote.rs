@@ -5,7 +5,7 @@ use std::process::Command;
 const KEYNOTE_APP_PATH: &str = "/Applications/Keynote.app";
 
 /// Keynote at its usual place, or anywhere Spotlight knows it by its bundle
-/// id (a second disk, ~/Applications, a renamed copy): AppleScript's
+/// id (a second disk, ~/Applications, a renamed copy): `AppleScript`'s
 /// `tell application "Keynote"` finds it there too.
 pub fn is_keynote_installed() -> bool {
     is_app_installed_at(Path::new(KEYNOTE_APP_PATH))
@@ -22,9 +22,9 @@ fn is_app_installed_at(path: &Path) -> bool {
     path.exists()
 }
 
-/// Escapes a path for interpolation into a double-quoted AppleScript string
+/// Escapes a path for interpolation into a double-quoted `AppleScript` string
 /// literal. Without this, a filename containing `"` breaks out of the
-/// `POSIX file "..."` literal and lets arbitrary AppleScript run via
+/// `POSIX file "..."` literal and lets arbitrary `AppleScript` run via
 /// `osascript -e` (e.g. a crafted `.key` filename could smuggle a
 /// `do shell script` call).
 fn escape_applescript_string(s: &str) -> String {
@@ -78,31 +78,35 @@ pub fn export_key_to_pptx(path: &Path) -> Result<PathBuf, PipelineError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "rust-testing: every test returns Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
 
     #[test]
-    fn reports_true_for_a_path_that_exists() {
+    fn test_is_app_installed_at_reports_true_for_a_path_that_exists() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("presenter-kit-keynote-check-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
 
-        assert!(is_app_installed_at(&dir));
+        assert!(is_app_installed_at(&dir), "{} exists", dir.display());
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[test]
-    fn reports_false_for_a_path_that_does_not_exist() {
+    fn test_is_app_installed_at_reports_false_for_a_path_that_does_not_exist() -> Result<(), Box<dyn std::error::Error>> {
         let missing = std::env::temp_dir().join("presenter-kit-definitely-does-not-exist-12345");
-        assert!(!is_app_installed_at(&missing));
+        assert!(!is_app_installed_at(&missing), "{} does not exist", missing.display());
+        Ok(())
     }
 
     #[test]
-    fn escapes_quotes_and_backslashes_for_applescript() {
+    fn test_escape_applescript_string_escapes_quotes_and_backslashes() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             escape_applescript_string(r#"/tmp/evil" as text) -- injected"#),
             r#"/tmp/evil\" as text) -- injected"#
         );
         assert_eq!(escape_applescript_string(r"C:\path"), r"C:\\path");
+        Ok(())
     }
 }
