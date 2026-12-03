@@ -11,22 +11,21 @@ fn read_zip_entry(archive: &mut zip::ZipArchive<std::fs::File>, name: &str) -> O
     Some(buf)
 }
 
-/// Returns slide relationship IDs in presentation order, e.g. ["rId1", "rId2"].
+/// Returns slide relationship IDs in presentation order, e.g. `["rId1", "rId2"]`.
 fn slide_rel_ids(presentation_xml: &str) -> Vec<String> {
     let mut reader = Reader::from_str(presentation_xml);
     reader.config_mut().trim_text(true);
     let mut ids = Vec::new();
     loop {
         match reader.read_event() {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"p:sldId" => {
+            Ok(Event::Empty(e) | Event::Start(e)) if e.name().as_ref() == b"p:sldId" => {
                 for attr in e.attributes().flatten() {
                     if attr.key.as_ref() == b"r:id" {
                         ids.push(String::from_utf8_lossy(&attr.value).into_owned());
                     }
                 }
             }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
@@ -39,7 +38,7 @@ fn rel_target(rels_xml: &str, rel_id: &str) -> Option<String> {
     reader.config_mut().trim_text(true);
     loop {
         match reader.read_event() {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
+            Ok(Event::Empty(e) | Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
                 let mut id = None;
                 let mut target = None;
                 for attr in e.attributes().flatten() {
@@ -53,8 +52,7 @@ fn rel_target(rels_xml: &str, rel_id: &str) -> Option<String> {
                     return target;
                 }
             }
-            Ok(Event::Eof) => return None,
-            Err(_) => return None,
+            Ok(Event::Eof) | Err(_) => return None,
             _ => {}
         }
     }
@@ -65,7 +63,7 @@ fn notes_slide_path(rels_xml: &str) -> Option<String> {
     reader.config_mut().trim_text(true);
     loop {
         match reader.read_event() {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
+            Ok(Event::Empty(e) | Event::Start(e)) if e.name().as_ref() == b"Relationship" => {
                 let mut is_notes = false;
                 let mut target = None;
                 for attr in e.attributes().flatten() {
@@ -79,8 +77,7 @@ fn notes_slide_path(rels_xml: &str) -> Option<String> {
                     return target;
                 }
             }
-            Ok(Event::Eof) => return None,
-            Err(_) => return None,
+            Ok(Event::Eof) | Err(_) => return None,
             _ => {}
         }
     }
@@ -113,7 +110,7 @@ fn extract_text_runs(notes_xml: &str) -> String {
                 in_shape = false;
                 shape_is_notes_body = false;
             }
-            Ok(Event::Empty(e)) | Ok(Event::Start(e))
+            Ok(Event::Empty(e) | Event::Start(e))
                 if in_shape && e.name().as_ref() == b"p:ph" =>
             {
                 let is_body = e
@@ -129,8 +126,7 @@ fn extract_text_runs(notes_xml: &str) -> String {
             Ok(Event::Text(t)) if in_run_text => {
                 text.push_str(&t.unescape().unwrap_or_default());
             }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
@@ -149,22 +145,22 @@ pub fn extract_notes(path: &Path) -> Result<Vec<Option<String>>, PipelineError> 
 
     let mut notes = Vec::new();
     for rel_id in slide_rel_ids(&presentation_xml) {
-        let slide_target = match rel_target(&presentation_rels, &rel_id) {
-            Some(t) => t,
-            None => { notes.push(None); continue; }
+        let Some(slide_target) = rel_target(&presentation_rels, &rel_id) else {
+            notes.push(None);
+            continue;
         };
         // slide_target looks like "slides/slide1.xml"; its rels file sits next to it.
         let slide_file_name = slide_target.rsplit('/').next().unwrap_or(&slide_target);
         let slide_rels_path = format!("ppt/slides/_rels/{slide_file_name}.rels");
 
-        let slide_rels = match read_zip_entry(&mut archive, &slide_rels_path) {
-            Some(x) => x,
-            None => { notes.push(None); continue; }
+        let Some(slide_rels) = read_zip_entry(&mut archive, &slide_rels_path) else {
+            notes.push(None);
+            continue;
         };
 
-        let notes_target = match notes_slide_path(&slide_rels) {
-            Some(t) => t,
-            None => { notes.push(None); continue; }
+        let Some(notes_target) = notes_slide_path(&slide_rels) else {
+            notes.push(None);
+            continue;
         };
         // notes_target looks like "../notesSlides/notesSlide1.xml", relative to ppt/slides/.
         let notes_path = format!(
@@ -238,9 +234,9 @@ mod tests {
 
     /// Builds a one-slide pptx whose notes page has an *empty* body
     /// placeholder plus a slide-number placeholder — the real-world shape
-    /// PowerPoint always adds to a notes page's footer. The slide-number
+    /// `PowerPoint` always adds to a notes page's footer. The slide-number
     /// field caches its rendered value as plain `<a:t>` text (here "1"),
-    /// which a naive "grab every <a:t> in the file" extractor would
+    /// which a naive "grab every `<a:t>` in the file" extractor would
     /// mistake for a real note.
     fn write_test_pptx_with_only_slide_number_placeholder(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let file = std::fs::File::create(path)?;
@@ -298,7 +294,7 @@ mod tests {
             Some("Remember to mention the benchmark numbers.")
         );
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -313,7 +309,7 @@ mod tests {
 
         assert_eq!(notes, vec![None], "slide-number placeholder text must not count as notes");
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

@@ -28,7 +28,7 @@ fn is_beamer_with_notes_on_the_right(creator: &str, width_pts: f32, height_pts: 
 /// miniature, not notes.
 const BEAMER_NOTES_HEADER_FRACTION: f32 = 0.24;
 
-fn pdfium_arch_dir() -> &'static str {
+const fn pdfium_arch_dir() -> &'static str {
     if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
 }
 
@@ -75,16 +75,16 @@ fn pdfium_instance() -> Result<&'static Pdfium, PipelineError> {
         .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))
 }
 
-/// Confirmed via a real macOS crash report (EXC_BAD_ACCESS inside
-/// libpdfium.dylib) that two threads calling render_pdf() at the same time
-/// segfaults the native library — "thread_safe" in pdfium-render only means
+/// Confirmed via a real macOS crash report (`EXC_BAD_ACCESS` inside
+/// `libpdfium.dylib`) that two threads calling `render_pdf()` at the same time
+/// segfaults the native library — `thread_safe` in pdfium-render only means
 /// the Rust wrapper can be *moved* between threads safely, not that the
-/// underlying C library tolerates concurrent calls. Every render_pdf() call
+/// underlying C library tolerates concurrent calls. Every `render_pdf()` call
 /// must serialize on this lock, not just the one-time bind.
 static PDFIUM_CALL_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
-    let _guard = PDFIUM_CALL_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = PDFIUM_CALL_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let pdfium = pdfium_instance()?;
 
     let document = pdfium
@@ -94,8 +94,7 @@ pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
     let creator = document
         .metadata()
         .get(PdfDocumentMetadataTagType::Creator)
-        .map(|tag| tag.value().to_owned())
-        .unwrap_or_default();
+        .map_or_else(String::new, |tag| tag.value().to_owned());
     let render_config = PdfRenderConfig::new()
         .set_target_width(1920)
         .set_maximum_height(1920);
@@ -115,16 +114,17 @@ pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
         let mut image = bitmap
             .as_image()
             .map_err(|_| PipelineError::PdfRenderingFailed("bitmap-to-image failed".into()))?;
-        let mut notes = None;
-        if split {
+        let notes = if split {
             image = image.crop_imm(0, 0, image.width() / 2, image.height());
             let text = page
                 .text()
                 .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?;
             let below_header = height * (1.0 - BEAMER_NOTES_HEADER_FRACTION);
             let body = text.inside_rect(PdfRect::new_from_values(0.0, width / 2.0, below_header, width));
-            notes = Some(body.trim().replace("\r\n", "\n")).filter(|n| !n.is_empty());
-        }
+            Some(body.trim().replace("\r\n", "\n")).filter(|n| !n.is_empty())
+        } else {
+            None
+        };
 
         // Fastest deflate: these PNGs only live in memory, and default-level
         // compression was most of the time a page took.
@@ -150,6 +150,7 @@ pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "rust-testing: every test returns Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
 
@@ -174,13 +175,13 @@ mod tests {
     use printpdf::{Mm, PdfDocument};
 
     fn write_test_pdf(path: &Path, pages: &[(f32, f32)]) -> Result<(), Box<dyn std::error::Error>> {
-        let (doc, page1, layer1) = PdfDocument::new(
+        let (doc, first_page, first_layer) = PdfDocument::new(
             "test",
             Mm(pages[0].0 * 0.352_778),
             Mm(pages[0].1 * 0.352_778),
             "layer1",
         );
-        let _ = (page1, layer1);
+        let _ = (first_page, first_layer);
         for (i, (w, h)) in pages.iter().enumerate().skip(1) {
             doc.add_page(Mm(w * 0.352_778), Mm(h * 0.352_778), format!("layer{i}"));
         }
@@ -210,7 +211,7 @@ mod tests {
             }
         }
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -260,7 +261,7 @@ mod tests {
         let right_edge = image.get_pixel(image.width() - 2, image.height() / 2).0;
         assert_eq!(right_edge, [255, 0, 0], "nothing of the notes half on the slide");
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -277,7 +278,7 @@ mod tests {
         first.map_err(|e| format!("first render_pdf call should succeed: {e}"))?;
         second.map_err(|e| format!("second render_pdf call should succeed: {e}"))?;
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -306,7 +307,7 @@ mod tests {
         }
         assert!(all_ok, "every concurrent render_pdf() call should succeed without crashing");
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

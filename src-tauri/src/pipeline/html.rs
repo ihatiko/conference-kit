@@ -1,4 +1,4 @@
-//! HTML decks, shown live in the app's WebViews: a single-file Slidev export
+//! HTML decks, shown live in the app's web views: a single-file Slidev export
 //! by its slides, any other page as one slide stepped with arrow keys. Here
 //! we only read what the app state needs up front — how many slides there
 //! are, their titles and the speaker notes.
@@ -118,7 +118,7 @@ fn object_len(text: &str) -> Option<usize> {
 }
 
 /// Index of the quote closing the literal opened at `start`.
-fn literal_end(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+const fn literal_end(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
     let mut i = start + 1;
     while i < bytes.len() {
         match bytes[i] {
@@ -222,15 +222,12 @@ fn decode_entities(text: &str) -> String {
             };
             c.map(|c| (c, end))
         });
-        match decoded {
-            Some((c, end)) => {
-                out.push(c);
-                rest = &after[end + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = after;
-            }
+        if let Some((c, end)) = decoded {
+            out.push(c);
+            rest = &after[end + 1..];
+        } else {
+            out.push('&');
+            rest = after;
         }
     }
     out.push_str(rest);
@@ -238,6 +235,7 @@ fn decode_entities(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "rust-testing: every test returns Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
 
@@ -298,12 +296,12 @@ mod tests {
             assert_eq!(slides.len(), 1);
             match &slides[0].content {
                 SlideContent::Web { page, title, driver, .. } => {
-                    assert_eq!((*page, title.as_str(), *driver), (1, expected, WebDriver::Keys))
+                    assert_eq!((*page, title.as_str(), *driver), (1, expected, WebDriver::Keys));
                 }
                 _ => return Err("a page must be Web content".into()),
             }
         }
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

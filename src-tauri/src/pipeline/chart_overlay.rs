@@ -53,8 +53,7 @@ fn chart_shapes(slide_xml: &str) -> Vec<ChartShape> {
             Ok(Event::Empty(e)) if in_frame && e.name().as_ref() == b"a:ext" => {
                 ext = read_cxcy(&e);
             }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
@@ -127,8 +126,7 @@ fn bar_chart_series(chart_xml: &str) -> Option<(Vec<String>, Vec<f64>)> {
                     }
                 }
             }
-            Ok(Event::Eof) => break,
-            Err(_) => break,
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
@@ -149,6 +147,13 @@ fn render_bar_chart_png(categories: Vec<String>, values: Vec<f64>, width_px: u32
     render_chart_png(&spec, width_px, height_px).ok()
 }
 
+/// A length in whole pixels: the fraction is dropped and a negative or NaN
+/// length is 0, as `as` does.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "dropping the fraction and clamping at 0 is the point")]
+const fn whole_px(len: f32) -> u32 {
+    len as u32
+}
+
 pub fn extract_chart_overlays(
     path: &Path,
     canvas_width_px: f32,
@@ -162,10 +167,10 @@ pub fn extract_chart_overlays(
         .ok_or_else(|| PipelineError::PptxConversionFailed("missing ppt/presentation.xml".into()))?;
     let presentation_rels = read_zip_entry_string(&mut archive, "ppt/_rels/presentation.xml.rels")
         .ok_or_else(|| PipelineError::PptxConversionFailed("missing presentation.xml.rels".into()))?;
-    let (slide_w_emu, slide_h_emu) = slide_size_emu(&presentation_xml)
+    let (slide_width_emu, slide_height_emu) = slide_size_emu(&presentation_xml)
         .ok_or_else(|| PipelineError::PptxConversionFailed("missing p:sldSz".into()))?;
-    let px_per_emu_x = canvas_width_px / slide_w_emu;
-    let px_per_emu_y = canvas_height_px / slide_h_emu;
+    let px_per_emu_x = canvas_width_px / slide_width_emu;
+    let px_per_emu_y = canvas_height_px / slide_height_emu;
 
     let mut all_overlays = Vec::new();
     for rel_id in slide_rel_ids(&presentation_xml) {
@@ -193,15 +198,15 @@ pub fn extract_chart_overlays(
             let Some(chart_xml) = read_zip_entry_string(&mut archive, &chart_path) else { continue };
 
             let Some((categories, values)) = bar_chart_series(&chart_xml) else { continue };
-            let width_px = (shape.cx_emu * px_per_emu_x) as u32;
-            let height_px = (shape.cy_emu * px_per_emu_y) as u32;
+            let width_px = whole_px(shape.cx_emu * px_per_emu_x);
+            let height_px = whole_px(shape.cy_emu * px_per_emu_y);
             let Some(png_bytes) = render_bar_chart_png(categories, values, width_px.max(1), height_px.max(1)) else { continue };
 
             slide_overlays.push(Overlay {
                 x_px: shape.x_emu * px_per_emu_x,
                 y_px: shape.y_emu * px_per_emu_y,
-                width_px: width_px as f32,
-                height_px: height_px as f32,
+                width_px: (shape.cx_emu * px_per_emu_x).trunc().max(0.0),
+                height_px: (shape.cy_emu * px_per_emu_y).trunc().max(0.0),
                 content: OverlayContent::Chart {
                     base64_png: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes),
                 },
@@ -296,7 +301,7 @@ mod tests {
         assert!((overlays[0][0].x_px - 96.0).abs() < 0.01, "x_px was {}", overlays[0][0].x_px);
         assert!((overlays[0][0].y_px - 48.0).abs() < 0.01, "y_px was {}", overlays[0][0].y_px);
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -354,7 +359,7 @@ mod tests {
         assert_eq!(overlays.len(), 1);
         assert!(overlays[0].is_empty(), "a pie chart is out of v1 scope, expected no chart overlay, got {} overlays", overlays[0].len());
 
-        std::fs::remove_dir_all(&dir).ok();
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 

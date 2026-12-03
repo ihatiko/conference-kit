@@ -75,7 +75,7 @@ pub fn detect_format(path: &Path) -> Result<Format, PipelineError> {
 ///
 /// Split out of `convert()` so the rule can be tested directly, without
 /// depending on whether the machine running the tests has Keynote installed.
-fn should_fall_back_to_keynote_app(err: &PipelineError) -> bool {
+const fn should_fall_back_to_keynote_app(err: &PipelineError) -> bool {
     matches!(err, PipelineError::KeynoteSchemaUnrecognized(_))
 }
 
@@ -84,7 +84,7 @@ fn should_fall_back_to_keynote_app(err: &PipelineError) -> bool {
 /// leave the other cores idle.
 pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZero::get).min(items.len());
     let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
@@ -107,6 +107,7 @@ pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync)
     done.into_iter().map(|(_, result)| result).collect()
 }
 
+#[allow(clippy::print_stderr, reason = "the app has no logger: the fallback notice goes to the developer console")]
 pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
     let mut web_html = None;
     let slides = match detect_format(path)? {
@@ -142,6 +143,7 @@ fn deck_of(slides: Vec<crate::deck::Slide>, web_html: Option<String>) -> Result<
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "rust-testing: every test returns Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
 
@@ -222,7 +224,7 @@ mod tests {
     #[test]
     fn test_detect_format_rejects_missing_extension() -> Result<(), Box<dyn std::error::Error>> {
         let result = detect_format(Path::new("talk"));
-        assert!(matches!(result, Err(_)), "got {result:?}");
+        assert!(result.is_err(), "got {result:?}");
         Ok(())
     }
 
@@ -293,7 +295,7 @@ mod tests {
             "without Keynote.app, convert() must reach the fallback and report KeynoteNotInstalled, not surface KeynoteSchemaUnrecognized directly: {result:?}"
         );
 
-        std::fs::remove_dir_all(key_path.parent().ok_or("the fixture lives in its own folder")?).ok();
+        let _ = std::fs::remove_dir_all(key_path.parent().ok_or("the fixture lives in its own folder")?);
         Ok(())
     }
 
@@ -316,7 +318,7 @@ mod tests {
             "a garbage .key must fail at export, not surface the original schema error: {result:?}"
         );
 
-        std::fs::remove_dir_all(key_path.parent().ok_or("the fixture lives in its own folder")?).ok();
+        let _ = std::fs::remove_dir_all(key_path.parent().ok_or("the fixture lives in its own folder")?);
         Ok(())
     }
 }
@@ -328,6 +330,7 @@ mod tests {
 mod real_decks {
     #[test]
     #[ignore = "needs a folder of real decks in DECKS"]
+    #[allow(clippy::print_stderr, reason = "the per-deck lines on stderr are this regression run's report")]
     fn test_every_deck_in_the_decks_folder_opens() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::var("DECKS").map_err(|_| "DECKS must name a folder of decks")?;
         let mut failed = Vec::new();
@@ -338,7 +341,7 @@ mod real_decks {
             let name = path.file_name().ok_or("a folder entry has a name")?.to_string_lossy().into_owned();
             match result {
                 Ok(deck) => {
-                    let kinds: std::collections::BTreeMap<&str, usize> = deck.slides.iter().fold(Default::default(), |mut m, s| {
+                    let kinds: std::collections::BTreeMap<&str, usize> = deck.slides.iter().fold(std::collections::BTreeMap::default(), |mut m, s| {
                         *m.entry(match &s.content { crate::deck::SlideContent::Image { .. } => "img", crate::deck::SlideContent::Html { .. } => "html", crate::deck::SlideContent::ImageFrames { .. } => "frames", crate::deck::SlideContent::Web { .. } => "web" }).or_default() += 1; m });
                     let notes = deck.slides.iter().filter(|s| s.notes.is_some()).count();
                     let flagged = deck.slides.iter().filter(|s| s.is_probably_notes_export).count();

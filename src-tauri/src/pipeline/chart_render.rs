@@ -79,9 +79,9 @@ fn keynote_value_range(values: impl Iterator<Item = f64>, axis: &ValueAxis) -> O
         _ => {}
     }
     if max <= min {
-        return Some((min, min + axis.steps as f64, 1.0));
+        return Some((min, min + f64::from(axis.steps), 1.0));
     }
-    let n = axis.steps as f64;
+    let n = f64::from(axis.steps);
     let step = match (axis.min, axis.max) {
         // across zero the larger side gets the steps; the other ends on a whole one
         (None, None) if min <= 0.0 && max >= 0.0 && max >= -min => {
@@ -171,9 +171,10 @@ pub fn render_chart_png(spec: &ChartSpec, width: u32, height: u32) -> Result<Vec
     }
     // Keynote states its gaps relative to bar width; charming wants the bar
     // width itself, so solve one category = n bars + (n-1) bar gaps + one set gap.
+    #[allow(clippy::cast_precision_loss, reason = "a chart has far fewer than 2^52 categories or series")]
     let bar_layout = match (style.bar_gaps, style.plot_insets) {
         (Some((bar_gap, set_gap)), Some([left, _, right, _])) if !spec.categories.is_empty() => {
-            let category = (width as f64 - left - right) / spec.categories.len() as f64;
+            let category = (f64::from(width) - left - right) / spec.categories.len() as f64;
             let n = spec.series.len().max(1) as f64;
             let bar_width = category / (n + (n - 1.0) * bar_gap / 100.0 + set_gap / 100.0);
             Some((bar_width, format!("{bar_gap}%")))
@@ -240,6 +241,7 @@ pub fn render_chart_png(spec: &ChartSpec, width: u32, height: u32) -> Result<Vec
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "rust-testing: every test returns Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
     use image::ImageDecoder;

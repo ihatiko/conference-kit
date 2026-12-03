@@ -14,9 +14,11 @@ pub fn render_pptx(path: &Path) -> Result<Vec<Slide>, PipelineError> {
     // that file (falls back to pptx2html-core's own poster image / inert
     // placeholder) rather than failing the whole file open — both are
     // enhancements, not required.
-    let video_overlays = extract_video_overlays(path, info.width_px as f32, info.height_px as f32)
+    #[allow(clippy::cast_possible_truncation, reason = "a slide's size in pixels fits an f32")]
+    let (width_px, height_px) = (info.width_px as f32, info.height_px as f32);
+    let video_overlays = extract_video_overlays(path, width_px, height_px)
         .unwrap_or_else(|_| vec![Vec::new(); info.slide_count]);
-    let chart_overlays = extract_chart_overlays(path, info.width_px as f32, info.height_px as f32)
+    let chart_overlays = extract_chart_overlays(path, width_px, height_px)
         .unwrap_or_else(|_| vec![Vec::new(); info.slide_count]);
 
     // pptx2html-core renders one slide per call but parses the whole package
@@ -112,6 +114,7 @@ fn strip_global_style_leaks(html: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "rust-testing: every test returns Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
 
