@@ -10,7 +10,7 @@ pub enum SlideContent {
     /// slide. Always non-empty — a slide with no builds is a single frame.
     ImageFrames { base64_pngs: Vec<String> },
     /// Page `page` (1-based) of a live HTML deck, shown in the window's
-    /// WebView rather than as pixels. Its build steps are the deck's own:
+    /// `WebView` rather than as pixels. Its build steps are the deck's own:
     /// frame `k` is `clicks = k`. `clicks` is only known once the page is
     /// running, so it starts at 0 and the audience window reports it.
     /// `deck` tells one opened HTML deck from the next.
@@ -18,7 +18,7 @@ pub enum SlideContent {
 }
 
 /// How the app moves a live HTML deck.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum WebDriver {
     /// A Slidev export: pages and clicks set through Slidev's navigation.
     Slidev,

@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, State};
 
 const THUMBNAIL_WIDTH: u32 = 320;
 
-/// get_deck_summary exists only to feed the thumbnail scrubber rail — it must
+/// `get_deck_summary` exists only to feed the thumbnail scrubber rail — it must
 /// never ship full-resolution content. Confirmed on a real multi-page PDF:
 /// sending every page's full 1920px-wide PNG (the size used for the actual
 /// on-screen slide) as one JSON array stalled the UI for minutes, since
@@ -92,7 +92,9 @@ fn strip_embedded_images(html: &str) -> String {
 fn downscale_png_base64(base64_png: &str, target_width: u32) -> Option<String> {
     let bytes = STANDARD.decode(base64_png).ok()?;
     let img = image::load_from_memory(&bytes).ok()?;
-    let target_height = ((img.height() as f32 * target_width as f32 / img.width() as f32).round() as u32).max(1);
+    let (width, height) = (u64::from(img.width()), u64::from(img.height()));
+    // rounded to the nearest pixel, at least one
+    let target_height = u32::try_from((height * u64::from(target_width) + width / 2).checked_div(width)?).ok()?.max(1);
     let small = img.thumbnail(target_width, target_height);
     let mut out = Vec::new();
     small.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
@@ -184,6 +186,17 @@ fn with_frames(slide: &Slide, frames: std::ops::Range<usize>, videos: bool) -> S
     }
 }
 
+/// The state lock, even after a panic mid-update: it holds plain data.
+fn lock(state: &SharedPresentation) -> std::sync::MutexGuard<'_, Option<PresentationState>> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Runs `f` on the open presentation. The lock is released when it returns,
+/// before the caller emits anything.
+fn with_open<T>(state: &SharedPresentation, f: impl FnOnce(&mut PresentationState) -> T) -> Result<T, CommandError> {
+    lock(state).as_mut().map(f).ok_or(CommandError::NoPresentation)
+}
+
 fn emit_slide_changed(app: &AppHandle, payload: &SlideChangedPayload) -> Result<(), CommandError> {
     Ok(app.emit("slide-changed", payload)?)
 }
@@ -205,57 +218,62 @@ pub async fn open_presentation(
     let deck = tauri::async_runtime::spawn_blocking(move || pipeline::convert(std::path::Path::new(&path))).await??;
     let new_state = PresentationState::new(deck, talk_duration_secs, qa_duration_secs);
     let p = payload(&new_state);
-    *state.lock().unwrap() = Some(new_state);
+    *lock(&state) = Some(new_state);
     emit_slide_changed(&app, &p)?;
     Ok(p)
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn start_timer(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, CommandError> {
-    let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
-    s.start_timer();
-    let snapshot = s.timer_snapshot();
+    let snapshot = with_open(&state, |s| {
+        s.start_timer();
+        s.timer_snapshot()
+    })?;
     app.emit("timer-changed", &snapshot)?;
     Ok(snapshot)
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn start_qa(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, CommandError> {
-    let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
-    s.start_qa();
-    let snapshot = s.timer_snapshot();
+    let snapshot = with_open(&state, |s| {
+        s.start_qa();
+        s.timer_snapshot()
+    })?;
     app.emit("timer-changed", &snapshot)?;
     Ok(snapshot)
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn next_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
-    let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
-    s.next();
-    let p = payload(s);
+    let p = with_open(&state, |s| {
+        s.next();
+        payload(s)
+    })?;
     emit_slide_changed(&app, &p)?;
     Ok(p)
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn prev_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
-    let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
-    s.prev();
-    let p = payload(s);
+    let p = with_open(&state, |s| {
+        s.prev();
+        payload(s)
+    })?;
     emit_slide_changed(&app, &p)?;
     Ok(p)
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
-    let mut guard = state.lock().unwrap();
-    let s = guard.as_mut().ok_or(CommandError::NoPresentation)?;
-    s.go_to(index);
-    let p = payload(s);
+    let p = with_open(&state, |s| {
+        s.go_to(index);
+        payload(s)
+    })?;
     emit_slide_changed(&app, &p)?;
     Ok(p)
 }
@@ -304,27 +322,21 @@ pub async fn load_program(app: AppHandle) -> Result<Option<String>, CommandError
 /// The open live HTML deck's whole document, as raw bytes: each window
 /// fetches it once instead of it riding along in every slide-changed.
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn web_deck_html(state: State<SharedPresentation>) -> Result<tauri::ipc::Response, CommandError> {
-    let guard = state.lock().unwrap();
-    let s = guard.as_ref().ok_or(CommandError::NoPresentation)?;
-    let html = s.web_html().ok_or(CommandError::NotAWebDeck)?;
-    Ok(tauri::ipc::Response::new(html.as_bytes().to_vec()))
+    let html = with_open(&state, |s| s.web_html().map(|html| html.as_bytes().to_vec()))?;
+    Ok(tauri::ipc::Response::new(html.ok_or(CommandError::NotAWebDeck)?))
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn set_web_clicks(index: usize, clicks: u32, state: State<SharedPresentation>) -> Result<(), CommandError> {
-    let mut guard = state.lock().unwrap();
-    guard.as_mut().ok_or(CommandError::NoPresentation)?.set_web_clicks(index, clicks);
-    Ok(())
+    with_open(&state, |s| s.set_web_clicks(index, clicks))
 }
 
 #[tauri::command]
 pub async fn get_deck_summary(state: State<'_, SharedPresentation>) -> Result<Vec<Slide>, CommandError> {
-    let slides = {
-        let guard = state.lock().unwrap();
-        let s = guard.as_ref().ok_or(CommandError::NoPresentation)?;
-        s.deck_slides().to_vec()
-    };
+    let slides = with_open(&state, |s| s.deck_slides().to_vec())?;
     Ok(tauri::async_runtime::spawn_blocking(move || slides.iter().map(thumbnail_slide).collect()).await?)
 }
 
@@ -334,7 +346,7 @@ mod tests {
     use crate::deck::{Overlay, OverlayContent};
 
     fn full_res_png_base64() -> Result<String, Box<dyn std::error::Error>> {
-        let img = image::RgbImage::from_fn(1920, 1080, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 0]));
+        let img = image::RgbImage::from_fn(1920, 1080, |x, y| image::Rgb([x.to_le_bytes()[0], y.to_le_bytes()[0], 0]));
         let mut bytes = Vec::new();
         image::DynamicImage::ImageRgb8(img)
             .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)?;
@@ -398,6 +410,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_wraps, reason = "the team test standard: every test returns Result")]
     fn test_thumbnail_slide_strips_overlays() -> Result<(), Box<dyn std::error::Error>> {
         let slide = Slide {
             content: SlideContent::Html { markup: "<div></div>".into() },
