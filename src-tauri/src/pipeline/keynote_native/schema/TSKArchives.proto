@@ -20,6 +20,34 @@ message CommandHistory {
 message DocumentArchive {
   optional string locale_identifier = 4;
   optional .TSP.Reference annotation_author_storage = 7;
+  // Not in the vendored upstream schema: Keynote 14.x snapshots the
+  // document language's formatting symbols here.
+  optional .TSK.FormattingSymbolsArchive formatting_symbols = 17;
+}
+
+// Not in the vendored upstream schema: field numbers read from a Keynote
+// 14.x ru_RU deck, names ours; defaults are en_US.
+message FormattingSymbolsArchive {
+  message CurrencySymbol {
+    required string code = 1;
+    required string symbol = 2;
+  }
+  repeated string month_names = 4;
+  repeated string standalone_month_names = 5;
+  repeated string short_month_names = 6;
+  repeated string standalone_short_month_names = 7;
+  repeated string weekday_names = 8;
+  repeated string short_weekday_names = 10;
+  optional string am_symbol = 12 [default = "AM"];
+  optional string pm_symbol = 13 [default = "PM"];
+  optional string short_date_pattern = 24 [default = "M/d/yy"];
+  optional string decimal_separator = 32 [default = "."];
+  optional string grouping_separator = 33 [default = ","];
+  optional string minus_sign = 37 [default = "-"];
+  optional string exponent_symbol = 38 [default = "E"];
+  optional string percent_pattern = 45 [default = "#,##0%"];
+  optional string currency_pattern = 46 [default = "¤#,##0.00"];
+  repeated .TSK.FormattingSymbolsArchive.CurrencySymbol currency_symbols = 48;
 }
 
 message DocumentSupportArchive {
