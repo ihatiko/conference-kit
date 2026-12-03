@@ -2,7 +2,8 @@ import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { renderSlideInto, disposeSlideRender } from "./src/shared/render-slide";
 import { keyToAction } from "./src/shared/keymap";
-import { openPresentationFlow } from "./src/open-presentation";
+import { openPresentationFile, openPresentationFlow } from "./src/open-presentation";
+import { initProgramPanel } from "./src/program-panel";
 import { computeRemainingSeconds, formatRemaining } from "./src/timer";
 import { computeGridLayout } from "./src/grid-layout";
 import { loadGridPreset } from "./src/grid-settings";
@@ -76,7 +77,15 @@ function renderThumbnails(currentIndex: number) {
     thumbnailsEl.appendChild(thumb);
     renderSlideInto(thumb, slide, 0, false);
     addSlideNumberBadge(thumb, i + 1, "slide-number-badge");
+    thumb.setAttribute("role", "button");
+    thumb.tabIndex = 0;
+    thumb.setAttribute("aria-label", `Перейти к слайду ${i + 1}`);
     thumb.addEventListener("click", () => {
+      void invoke("go_to_slide", { index: i });
+    });
+    thumb.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      e.preventDefault();
       void invoke("go_to_slide", { index: i });
     });
   });
@@ -126,6 +135,9 @@ listen<TimerSnapshot>("timer-changed", (event) => {
 });
 
 window.addEventListener("keydown", (e) => {
+  // Typing in the program panel, or working a button or field from the
+  // keyboard, must not move the slide on the projector.
+  if (e.defaultPrevented || (e.target as Element | null)?.closest?.("input, textarea, select, button, [role='button'], [contenteditable]")) return;
   const action = keyToAction(e.key);
   if (!action) return;
   e.preventDefault();
@@ -140,15 +152,25 @@ timerQaButton.addEventListener("click", () => {
   void invoke("start_qa");
 });
 
+function showError(message: string): void {
+  errorBanner.textContent = message;
+  errorBanner.style.display = "block";
+}
+
+function opened(result: { filename: string } | null, title?: string): boolean {
+  if (!result) return false;
+  errorBanner.style.display = "none";
+  filenameEl.textContent = title || result.filename;
+  void loadThumbnails();
+  return true;
+}
+
 openButton.addEventListener("click", () => {
-  void openPresentationFlow((message) => {
-    errorBanner.textContent = message;
-    errorBanner.style.display = "block";
-  }).then((result) => {
-    if (result) {
-      errorBanner.style.display = "none";
-      filenameEl.textContent = result.filename;
-      void loadThumbnails();
-    }
-  });
+  void openPresentationFlow(showError).then((result) => opened(result));
+});
+
+initProgramPanel(async (talk) => {
+  if (!talk.path) return false;
+  const result = await openPresentationFile(talk.path, talk.talkMin, talk.qaMin, showError);
+  return opened(result, [talk.title, talk.speaker].filter(Boolean).join(" — "));
 });

@@ -64,6 +64,7 @@ export function renderSlideInto(container: HTMLElement, slide: SlideLike | null,
     // elements whose entrance animation is gated on an on-click trigger
     // would otherwise stay in their pre-click (often hidden) state forever.
     container.innerHTML = slide.content.markup;
+    disarmLinks(container);
     revealClickGatedElements(container);
     addFontFallbacks(container);
   }
@@ -206,23 +207,101 @@ function revealClickGatedElements(container: HTMLElement): void {
     });
 }
 
-// ---- Live HTML decks (Slidev) ----------------------------------------------
+// The markup comes from a file and lands in the app's own window, where a
+// `javascript:` link would run with the app's rights: only web links stay.
+export function disarmLinks(container: ParentNode): void {
+  for (const a of container.querySelectorAll("a")) {
+    const href = a.getAttribute("href") ?? a.getAttribute("xlink:href") ?? "";
+    if (!/^https?:/i.test(href.trim())) {
+      a.removeAttribute("href");
+      a.removeAttribute("xlink:href");
+    }
+  }
+}
+
+// ---- Live HTML decks ----------------------------------------------
 // Spec: docs/superpowers/specs/2026-12-03-html-decks-design.md
+//
+// A deck is somebody else's code, so it runs sandboxed: its own opaque
+// origin, no way into this window or the app's commands. The app talks to
+// it only through postMessage, via a small bridge put into its document.
 
 type WebContent = Extract<SlideContent, { kind: "Web" }>;
 
-interface SlidevNav {
-  go(page: number, clicks?: number): unknown;
-  currentSlideNo: number;
-  clicks: number;
-  clicksTotal: number;
-}
-
 interface WebView {
   deck: number;
+  keys: boolean;
   frame: HTMLIFrameElement;
   target: { page: number; clicks: number };
   reported: string | null;
+}
+
+/** What the bridge inside a deck reports about where it is. */
+interface DeckPosition {
+  presenterKit: "at";
+  page: number;
+  clicks: number;
+  total: number;
+}
+
+// Runs inside the deck before its own scripts. An opaque origin has no
+// web storage, and decks reach for it at start-up: in-memory stand-ins
+// keep them running. The app's targets arrive as messages. A Slidev deck
+// is moved through its own navigation (whose bar is hidden, since the app
+// navigates); any other page by arrow keys, counted from its start, once
+// it has loaded and had a second to set itself up.
+export const DECK_BRIDGE = `<script>(() => {
+  const memory = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => void m.set(k, String(v)), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; } }; };
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try { void window[name].length; } catch { Object.defineProperty(window, name, { value: memory(), configurable: true }); }
+  }
+  let target = null;
+  let last = "";
+  addEventListener("message", (event) => {
+    if (event.source === parent && event.data && event.data.presenterKit === "go") target = event.data;
+  });
+  addEventListener("DOMContentLoaded", () => {
+    const style = document.createElement("style");
+    style.textContent = ".absolute.bottom-0.left-0.transition.duration-300 { display: none !important; }";
+    document.head.appendChild(style);
+  });
+  let pressed = 0;
+  let ready = false;
+  addEventListener("load", () => setTimeout(() => { ready = true; }, 1000));
+  const report = (page, clicks, total) => {
+    const at = page + "/" + clicks + "/" + total;
+    if (at !== last) {
+      last = at;
+      parent.postMessage({ presenterKit: "at", page, clicks, total }, "*");
+    }
+  };
+  const press = (key, keyCode) => {
+    const init = { key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true };
+    const at = document.activeElement || document.body || document.documentElement;
+    at.dispatchEvent(new KeyboardEvent("keydown", init));
+    at.dispatchEvent(new KeyboardEvent("keyup", init));
+  };
+  setInterval(() => {
+    if (!target) return;
+    if (target.keys) {
+      if (!ready) return;
+      if (pressed < target.clicks) { press("ArrowRight", 39); pressed += 1; }
+      else if (pressed > target.clicks) { press("ArrowLeft", 37); pressed -= 1; }
+      return report(1, pressed, pressed + 1);
+    }
+    const app = document.querySelector("#app");
+    const nav = app && app.__vue_app__ && app.__vue_app__._context.provides["$$slidev-context"];
+    if (!nav) return;
+    const { page, clicks } = target;
+    const wanted = Math.min(clicks, nav.nav.clicksTotal);
+    if (nav.nav.currentSlideNo !== page || nav.nav.clicks !== wanted) return void nav.nav.go(page, wanted);
+    report(page, nav.nav.clicks, nav.nav.clicksTotal);
+  }, 50);
+})();</script>`;
+
+export function withDeckBridge(html: string): string {
+  const head = /<head[^>]*>/i.exec(html);
+  return head ? html.slice(0, head.index + head[0].length) + DECK_BRIDGE + html.slice(head.index + head[0].length) : DECK_BRIDGE + html;
 }
 
 // One persistent iframe per place a live deck is shown: changing slides
@@ -231,18 +310,41 @@ const webViews = new WeakMap<HTMLElement, WebView>();
 
 let deckDocument: { deck: number; url: Promise<string> } | null = null;
 
-// The deck's HTML is fetched once per opened deck and per window, and shown
-// from a Blob URL: a blob document shares this window's origin, so the app
-// can reach Slidev's navigation inside it.
+// The deck's HTML is fetched once per opened deck and per window.
 function deckUrl(deck: number): Promise<string> {
   if (deckDocument?.deck !== deck) {
     void deckDocument?.url.then(URL.revokeObjectURL);
     const url = invoke<ArrayBuffer>("web_deck_html").then((bytes) =>
-      URL.createObjectURL(new Blob([bytes], { type: "text/html" })),
+      URL.createObjectURL(new Blob([withDeckBridge(new TextDecoder().decode(bytes))], { type: "text/html" })),
     );
     deckDocument = { deck, url };
   }
   return deckDocument.url;
+}
+
+// A page lays itself out by the size it is given: shown small at the
+// speaker's desk it would rearrange and stop matching the room. It always
+// gets the room's frame, scaled to fit.
+const PAGE_WIDTH = 1920;
+const PAGE_HEIGHT = 1080;
+
+function fitPage(container: HTMLElement, frame: HTMLIFrameElement): void {
+  Object.assign(frame.style, { width: `${PAGE_WIDTH}px`, height: `${PAGE_HEIGHT}px`, transformOrigin: "0 0", position: "absolute" });
+  if (getComputedStyle(container).position === "static") container.style.position = "relative";
+  container.style.overflow = "hidden";
+  const fit = () => {
+    const scale = Math.min(container.clientWidth / PAGE_WIDTH, container.clientHeight / PAGE_HEIGHT) || 1;
+    frame.style.left = `${(container.clientWidth - PAGE_WIDTH * scale) / 2}px`;
+    frame.style.top = `${(container.clientHeight - PAGE_HEIGHT * scale) / 2}px`;
+    frame.style.transform = `scale(${scale})`;
+  };
+  fit();
+  const observer = new ResizeObserver(() => (container.contains(frame) ? fit() : observer.disconnect()));
+  observer.observe(container);
+}
+
+function sendTarget(view: WebView): void {
+  view.frame.contentWindow?.postMessage({ presenterKit: "go", ...view.target, keys: view.keys }, "*");
 }
 
 function renderWebPage(container: HTMLElement, content: WebContent, clicks: number): void {
@@ -252,50 +354,42 @@ function renderWebPage(container: HTMLElement, content: WebContent, clicks: numb
     const frame = document.createElement("iframe");
     frame.className = "web-deck";
     frame.title = content.title;
-    // The app owns navigation: Slidev must never take keys or clicks and
+    frame.setAttribute("sandbox", "allow-scripts");
+    // The app owns navigation: the deck must never take keys or clicks and
     // move on its own, out of step with the other window.
     frame.tabIndex = -1;
     frame.style.cssText = "width:100%;height:100%;border:0;display:block;pointer-events:none;background:#000";
     container.appendChild(frame);
-    view = { deck: content.deck, frame, target: { page: content.page, clicks }, reported: null };
-    webViews.set(container, view);
-    const opened = view;
+    if (content.driver === "Keys") fitPage(container, frame);
+    const opened: WebView = { deck: content.deck, keys: content.driver === "Keys", frame, target: { page: content.page, clicks }, reported: null };
+    view = opened;
+    webViews.set(container, opened);
+    window.addEventListener("message", function onPosition(event: MessageEvent) {
+      if (webViews.get(container) !== opened) return window.removeEventListener("message", onPosition);
+      if (event.source !== frame.contentWindow || event.data?.presenterKit !== "at") return;
+      const { page, clicks, total } = event.data as DeckPosition;
+      Object.assign(frame.dataset, { page, clicks, total });
+      if (page === opened.target.page && opened.reported !== `${page}/${total}`) {
+        opened.reported = `${page}/${total}`;
+        container.dispatchEvent(new CustomEvent("web-clicks", { detail: { page, clicks: total } }));
+      }
+    });
+    // the deck only listens once its bridge has run: repeat the target
+    // until it is where it should be
+    const resend = setInterval(() => {
+      if (webViews.get(container) !== opened) return clearInterval(resend);
+      const { page, clicks, total } = frame.dataset;
+      const arrived = Number(page) === opened.target.page && Number(clicks) === Math.min(opened.target.clicks, Number(total));
+      if (!arrived) sendTarget(opened);
+    }, 200);
     void deckUrl(content.deck).then((url) => {
-      frame.src = `${url}#/${content.page}`;
-      followTarget(container, opened);
+      // a Slidev deck starts on its page; any other page keeps its own address
+      frame.src = opened.keys ? url : `${url}#/${content.page}`;
     });
   } else {
     // keep the running deck, drop whatever else was added around it (badges)
     Array.from(container.children).forEach((child) => child !== view!.frame && child.remove());
     view.target = { page: content.page, clicks };
+    sendTarget(view);
   }
-}
-
-function slidevNav(frame: HTMLIFrameElement): SlidevNav | null {
-  const root = frame.contentDocument?.querySelector("#app") as (Element & { __vue_app__?: any }) | null;
-  return root?.__vue_app__?._context?.provides?.["$$slidev-context"]?.nav ?? null;
-}
-
-// Moves the deck to the view's latest target whenever it is not there, and
-// tells the container how many clicks the shown page has — again whenever
-// that changes, since a page's clicks register while it mounts.
-function followTarget(container: HTMLElement, view: WebView): void {
-  const tick = () => {
-    if (webViews.get(container) !== view) return; // replaced or disposed
-    const nav = slidevNav(view.frame);
-    if (nav) {
-      const { page, clicks } = view.target;
-      // Slidev clamps clicks to the page's total; asking for more must not
-      // re-navigate forever
-      const wanted = Math.min(clicks, nav.clicksTotal);
-      if (nav.currentSlideNo !== page || nav.clicks !== wanted) {
-        nav.go(page, wanted);
-      } else if (view.reported !== `${page}/${nav.clicksTotal}`) {
-        view.reported = `${page}/${nav.clicksTotal}`;
-        container.dispatchEvent(new CustomEvent("web-clicks", { detail: { page, clicks: nav.clicksTotal } }));
-      }
-    }
-    setTimeout(tick, 50);
-  };
-  tick();
 }

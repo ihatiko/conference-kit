@@ -34,6 +34,8 @@ pub fn run() {
             commands::start_qa,
             commands::web_deck_html,
             commands::set_web_clicks,
+            commands::save_program,
+            commands::load_program,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -101,7 +101,13 @@ fn downscale_png_base64(base64_png: &str, target_width: u32) -> Option<String> {
 
 #[derive(Serialize, Clone)]
 pub struct SlideChangedPayload {
+    /// Changes whenever another deck is opened, so a window can tell a new
+    /// deck from a step within the same one.
+    pub deck_id: u64,
+    /// Only the frame on screen: a Keynote slide's other build steps would
+    /// otherwise ride along on every keypress.
     pub current: Slide,
+    /// Only its first frame, and no video: it is a preview.
     pub next: Option<Slide>,
     pub current_index: usize,
     pub current_frame: usize,
@@ -119,13 +125,38 @@ pub type SharedPresentation = Mutex<Option<PresentationState>>;
 
 fn payload(state: &PresentationState) -> SlideChangedPayload {
     SlideChangedPayload {
-        current: state.current_slide().clone(),
-        next: state.next_slide().cloned(),
+        deck_id: state.deck_id(),
+        current: with_frames(state.current_slide(), state.current_frame()..state.current_frame() + 1, true),
+        next: state.next_slide().map(|slide| with_frames(slide, 0..1, false)),
         current_index: state.current_index(),
         current_frame: state.current_frame(),
         slide_count: state.slide_count(),
         timer: state.timer_snapshot(),
         deck_has_notes: state.deck_slides().iter().any(|s| s.notes.is_some()),
+    }
+}
+
+/// A copy of `slide` carrying only the build frames in `frames` (clamped to
+/// the ones it has), with or without its videos.
+fn with_frames(slide: &Slide, frames: std::ops::Range<usize>, videos: bool) -> Slide {
+    let content = match &slide.content {
+        SlideContent::ImageFrames { base64_pngs } => {
+            let last = base64_pngs.len().saturating_sub(1);
+            let frames = frames.start.min(last)..frames.end.min(base64_pngs.len()).max(frames.start.min(last) + 1);
+            SlideContent::ImageFrames { base64_pngs: base64_pngs[frames].to_vec() }
+        }
+        other => other.clone(),
+    };
+    Slide {
+        content,
+        notes: slide.notes.clone(),
+        is_probably_notes_export: slide.is_probably_notes_export,
+        overlays: slide
+            .overlays
+            .iter()
+            .filter(|o| videos || !matches!(o.content, crate::deck::OverlayContent::Video { .. }))
+            .cloned()
+            .collect(),
     }
 }
 
@@ -206,6 +237,47 @@ pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation
     let p = payload(s);
     emit_slide_changed(&app, &p)?;
     Ok(p)
+}
+
+/// A program file is only ever a `.json` file the user picked in a dialog
+/// this side opens: no window (and no deck running in one) can name a path.
+fn program_path(path: &std::path::Path) -> Result<&std::path::Path, String> {
+    let is_json = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    if is_json { Ok(path) } else { Err("a track program is saved as a .json file".into()) }
+}
+
+fn pick_program_file(app: &AppHandle, save: bool, suggested_name: String) -> Option<std::path::PathBuf> {
+    use tauri_plugin_dialog::DialogExt;
+    let dialog = app.dialog().file().add_filter("Программа трека", &["json"]);
+    let picked = if save {
+        dialog.set_title("Сохранить программу").set_file_name(suggested_name).blocking_save_file()
+    } else {
+        dialog.set_title("Открыть программу").blocking_pick_file()
+    };
+    picked.and_then(|p| p.into_path().ok())
+}
+
+/// Asks where to save, then writes the program there. `false` when the user
+/// cancels.
+#[tauri::command]
+pub async fn save_program(json: String, suggested_name: String, app: AppHandle) -> Result<bool, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || pick_program_file(&app, true, suggested_name))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(false) };
+    std::fs::write(program_path(&path)?, json).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// Asks which program to open and returns its text; `None` when the user
+/// cancels.
+#[tauri::command]
+pub async fn load_program(app: AppHandle) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || pick_program_file(&app, false, String::new()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(None) };
+    std::fs::read_to_string(program_path(&path)?).map(Some).map_err(|e| e.to_string())
 }
 
 /// The open live HTML deck's whole document, as raw bytes: each window
@@ -323,6 +395,38 @@ mod tests {
         let thumb = thumbnail_slide(&slide);
 
         assert!(thumb.overlays.is_empty(), "thumbnails must not carry overlay payloads");
+    }
+
+    #[test]
+    fn a_slide_change_carries_only_the_frames_on_screen_and_no_video_in_the_preview() {
+        let slide = Slide {
+            content: SlideContent::ImageFrames { base64_pngs: vec!["a".into(), "b".into(), "c".into()] },
+            notes: None,
+            is_probably_notes_export: false,
+            overlays: vec![Overlay {
+                x_px: 0.0,
+                y_px: 0.0,
+                width_px: 1.0,
+                height_px: 1.0,
+                content: OverlayContent::Video { mime: "video/mp4".into(), base64_data: "v".into() },
+            }],
+        };
+        let frames = |s: &Slide| match &s.content {
+            SlideContent::ImageFrames { base64_pngs } => base64_pngs.clone(),
+            _ => unreachable!(),
+        };
+
+        assert_eq!(frames(&with_frames(&slide, 1..2, true)), ["b"]);
+        assert_eq!(frames(&with_frames(&slide, 9..10, true)), ["c"], "past the end: the last frame");
+        assert_eq!(with_frames(&slide, 0..1, true).overlays.len(), 1);
+        assert!(with_frames(&slide, 0..1, false).overlays.is_empty());
+    }
+
+    #[test]
+    fn a_program_file_must_be_json() {
+        assert!(program_path(std::path::Path::new("/talks/track.JSON")).is_ok());
+        assert!(program_path(std::path::Path::new("/Users/x/.ssh/id_rsa")).is_err());
+        assert!(program_path(std::path::Path::new("/talks/track")).is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]

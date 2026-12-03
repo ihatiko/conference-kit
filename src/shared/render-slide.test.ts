@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { renderSlideInto } from "./render-slide";
+import { DECK_BRIDGE, renderSlideInto, withDeckBridge } from "./render-slide";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => new Promise(() => {})) }));
 import type { SlideLike } from "./types";
@@ -78,6 +78,28 @@ describe("renderSlideInto", () => {
     renderSlideInto(container, slide);
 
     expect(container.innerHTML).toContain("<p>hello</p>");
+  });
+
+  it("keeps web links in slide markup and drops script ones", () => {
+    const container = document.createElement("div");
+    renderSlideInto(container, {
+      content: {
+        kind: "Html",
+        markup: '<a id="web" href="https://example.com">w</a><a id="js" href=" javascript:alert(1)">j</a>',
+      },
+      notes: null,
+      is_probably_notes_export: false,
+      overlays: [],
+    });
+
+    expect(container.querySelector("#web")?.getAttribute("href")).toBe("https://example.com");
+    expect(container.querySelector("#js")?.hasAttribute("href")).toBe(false);
+  });
+
+  it("puts the deck bridge first in the deck's head, before its own scripts", () => {
+    const html = withDeckBridge('<html><head><script src="deck.js"></script></head></html>');
+    expect(html.indexOf(DECK_BRIDGE)).toBeGreaterThan(0);
+    expect(html.indexOf(DECK_BRIDGE)).toBeLessThan(html.indexOf("deck.js"));
   });
 
   it("clears the container when given null", () => {
@@ -164,7 +186,7 @@ describe("renderSlideInto", () => {
   });
 
   const webPage = (page: number): SlideLike => ({
-    content: { kind: "Web", deck: 1, page, title: `Page ${page}`, clicks: 0 },
+    content: { kind: "Web", deck: 1, page, title: `Page ${page}`, clicks: 0, driver: "Slidev" },
     notes: null,
     is_probably_notes_export: false,
     overlays: [],

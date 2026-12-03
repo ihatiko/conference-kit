@@ -167,9 +167,8 @@ pub fn font_width(text: &str, style: Option<&schema::tswp::CharacterStylePropert
 /// (`\n`) or line break (U+2028), and wherever the next word would not fit
 /// the area's width (a zero width means the box grows with its text, so
 /// nothing wraps). Each line is as tall as its largest font and aligned as
-/// its first run's paragraph says.
-/// shortcut: a word wider than the box stays whole and overflows; Keynote
-/// breaks it between letters — do that when a deck shows one.
+/// its first run's paragraph says. A word wider than the whole box breaks
+/// between letters, as Keynote does.
 pub fn render_text_block(
     runs: &[StyledRun],
     resolve: impl Fn(&StyledRun) -> RunStyle,
@@ -209,6 +208,22 @@ pub fn render_text_block(
                 let after_space = line.pieces.last().is_some_and(|(text, _)| text.ends_with(' '));
                 if area.width > 0.0 && !bare.is_empty() && after_space && line.width + bare_width > area.width {
                     lines.push(new_line(Some(align)));
+                }
+                if area.width > 0.0 && bare_width > area.width {
+                    for letter in bare.split_inclusive(|_: char| true) {
+                        let letter_width = measure(letter, chars);
+                        let line = lines.last_mut().unwrap();
+                        if line.width > 0.0 && line.width + letter_width > area.width {
+                            lines.push(new_line(Some(align)));
+                        }
+                        let line = lines.last_mut().unwrap();
+                        line.push(letter, index);
+                        line.width += letter_width;
+                    }
+                    let line = lines.last_mut().unwrap();
+                    line.push(&word[bare.len()..], index);
+                    line.width += measure(&word[bare.len()..], chars);
+                    continue;
                 }
                 let line = lines.last_mut().unwrap();
                 line.push(word, index);
@@ -442,13 +457,13 @@ mod tests {
     }
 
     #[test]
-    fn render_text_block_keeps_a_word_wider_than_the_box_whole() {
+    fn render_text_block_breaks_a_word_wider_than_the_box_between_letters() {
         let runs = split_into_runs("а длиннющее б", None, None);
         let area = TextBox { width: 3.0, ..top_left(0.0, 0.0) };
 
         let fragment = render_text_block(&runs, |_| RunStyle::default(), &area, &one_per_char);
 
-        assert_eq!(line_texts(&fragment.0), ["а", "длиннющее", "б"]);
+        assert_eq!(line_texts(&fragment.0), ["а", "дли", "нню", "щее", "б"]);
     }
 
     #[test]
@@ -472,9 +487,10 @@ mod tests {
 
     #[test]
     fn render_text_block_measures_each_word_in_its_own_style() {
-        // "ab " at 1pt/char and "cd" at 10pt/char: 3 + 20 > 10, so cd wraps.
+        // "ab " at 1pt/char and "cd" at 10pt/char: 3 + 20 > 21, so cd wraps
+        // (and, at 20, fits its own line whole).
         let runs = split_into_runs("ab cd", None, Some(&table(&[(0, 1), (3, 2)])));
-        let area = TextBox { width: 10.0, ..top_left(0.0, 0.0) };
+        let area = TextBox { width: 21.0, ..top_left(0.0, 0.0) };
         let wide = |t: &str, s: Option<&schema::tswp::CharacterStylePropertiesArchive>| {
             t.chars().count() as f32 * s.and_then(|s| s.font_size).unwrap_or(1.0)
         };

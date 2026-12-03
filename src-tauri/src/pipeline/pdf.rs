@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crate::deck::{Slide, SlideContent};
 use crate::pipeline::PipelineError;
+use image::ImageEncoder;
 use pdfium_render::prelude::*;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
@@ -124,10 +125,17 @@ pub fn render_pdf(path: &Path) -> Result<Vec<Slide>, PipelineError> {
             notes = Some(body.trim().replace("\r\n", "\n")).filter(|n| !n.is_empty());
         }
 
+        // Fastest deflate: these PNGs only live in memory, and default-level
+        // compression was most of the time a page took.
+        let rgba = image.to_rgba8();
         let mut png_bytes = Vec::new();
-        image
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-            .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?;
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut png_bytes,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        )
+        .write_image(&rgba, rgba.width(), rgba.height(), image::ExtendedColorType::Rgba8)
+        .map_err(|e| PipelineError::PdfRenderingFailed(e.to_string()))?;
 
         slides.push(Slide {
             content: SlideContent::Image { base64_png: STANDARD.encode(png_bytes) },

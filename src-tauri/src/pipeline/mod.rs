@@ -38,6 +38,8 @@ pub enum PipelineError {
     KeynoteSchemaUnrecognized(String),
     #[error("keynote slide rendering failed: {0}")]
     KeynoteRenderFailed(String),
+    #[error("the presentation has no slides")]
+    NoSlides,
     #[error("unsupported HTML: {0}")]
     UnsupportedHtml(String),
     #[error(transparent)]
@@ -77,6 +79,34 @@ fn should_fall_back_to_keynote_app(err: &PipelineError) -> bool {
     matches!(err, PipelineError::KeynoteSchemaUnrecognized(_))
 }
 
+/// `work` over every item on all cores, results in the items' order. Workers
+/// pull the next index from a shared counter, so a few heavy slides do not
+/// leave the other cores idle.
+pub fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(item) = items.get(index) else { return mine };
+                        mine.push((index, work(item)));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(index, _)| *index);
+    done.into_iter().map(|(_, result)| result).collect()
+}
+
 pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
     let mut web_html = None;
     let slides = match detect_format(path)? {
@@ -99,6 +129,15 @@ pub fn convert(path: &Path) -> Result<Deck, PipelineError> {
             slides
         }
     };
+    deck_of(slides, web_html)
+}
+
+/// Everything downstream (the current slide, the windows) needs a slide: a
+/// file without any is refused here rather than panicking later.
+fn deck_of(slides: Vec<crate::deck::Slide>, web_html: Option<String>) -> Result<Deck, PipelineError> {
+    if slides.is_empty() {
+        return Err(PipelineError::NoSlides);
+    }
     Ok(Deck { slides, web_html })
 }
 
@@ -115,6 +154,24 @@ mod tests {
     fn detects_pptx_and_pptm() {
         assert_eq!(detect_format(Path::new("talk.pptx")).unwrap(), Format::Pptx);
         assert_eq!(detect_format(Path::new("talk.pptm")).unwrap(), Format::Pptx);
+    }
+
+    #[test]
+    fn in_parallel_keeps_the_items_order() {
+        let items: Vec<u64> = (0..100).collect();
+
+        let squares = in_parallel(&items, |n| {
+            // uneven work, so workers finish out of order
+            std::thread::sleep(std::time::Duration::from_micros(100 - n));
+            n * n
+        });
+
+        assert_eq!(squares, items.iter().map(|n| n * n).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_file_without_slides_is_refused() {
+        assert!(matches!(deck_of(Vec::new(), None), Err(PipelineError::NoSlides)));
     }
 
     #[test]
@@ -234,5 +291,40 @@ mod tests {
         );
 
         std::fs::remove_dir_all(key_path.parent().unwrap()).ok();
+    }
+}
+
+/// Opens every file in the folder `DECKS` names and prints what came out:
+/// a regression run over real talks, which live outside the repository.
+/// `DECKS=~/talks cargo test --release --lib every_deck_in -- --ignored --nocapture`
+#[cfg(test)]
+mod real_decks {
+    #[test]
+    #[ignore = "needs a folder of real decks in DECKS"]
+    fn every_deck_in_the_decks_folder_opens() {
+        let dir = std::env::var("DECKS").expect("DECKS must name a folder of decks");
+        let mut failed = Vec::new();
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let t = std::time::Instant::now();
+            let result = super::convert(&path);
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            match result {
+                Ok(deck) => {
+                    let kinds: std::collections::BTreeMap<&str, usize> = deck.slides.iter().fold(Default::default(), |mut m, s| {
+                        *m.entry(match &s.content { crate::deck::SlideContent::Image { .. } => "img", crate::deck::SlideContent::Html { .. } => "html", crate::deck::SlideContent::ImageFrames { .. } => "frames", crate::deck::SlideContent::Web { .. } => "web" }).or_default() += 1; m });
+                    let notes = deck.slides.iter().filter(|s| s.notes.is_some()).count();
+                    let flagged = deck.slides.iter().filter(|s| s.is_probably_notes_export).count();
+                    let overlays: usize = deck.slides.iter().map(|s| s.overlays.len()).sum();
+                    eprintln!("OK  {:>6.2}s {name}: {} slides {kinds:?} notes={notes} flagged={flagged} overlays={overlays}", t.elapsed().as_secs_f32(), deck.slides.len());
+                }
+                Err(e) => {
+                    eprintln!("ERR {:>6.2}s {name}: {e}", t.elapsed().as_secs_f32());
+                    failed.push(name);
+                }
+            }
+        }
+        assert!(failed.is_empty(), "did not open: {failed:?}");
     }
 }

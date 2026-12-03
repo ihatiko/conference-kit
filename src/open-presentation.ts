@@ -28,8 +28,11 @@ export function pipelineErrorToUserMessage(rawError: string): string {
   if (rawError.startsWith("Keynote export failed")) {
     return "Keynote не смог экспортировать файл. Экспортируйте его в PPTX вручную и откройте результат.";
   }
+  if (rawError.startsWith("the presentation has no slides")) {
+    return "В этом файле нет ни одного слайда.";
+  }
   if (rawError.startsWith("unsupported HTML")) {
-    return "Этот HTML не похож на экспорт Slidev. Поддерживаются однофайловые HTML-экспорты Slidev.";
+    return "Не удалось прочитать слайды этого экспорта Slidev. Соберите экспорт заново и откройте снова.";
   }
   return `Не удалось открыть файл: ${rawError}`;
 }
@@ -60,8 +63,17 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; pat
   let chosenPath: string | null = null;
 
   return new Promise((resolve) => {
+    const returnFocus = document.activeElement as HTMLElement | null;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCancel();
+      }
+    }
     function cleanup() {
       settingsOverlay.classList.remove("modal-open");
+      settingsOverlay.removeEventListener("keydown", onKey);
+      returnFocus?.focus();
       continueButton.removeEventListener("click", onContinue);
       cancelButton.removeEventListener("click", onCancel);
       fileButton.removeEventListener("click", onChooseFile);
@@ -74,7 +86,7 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; pat
       const path = await open({
         multiple: false,
         title: "Открыть презентацию",
-        filters: [{ name: "Presentations", extensions: ["pdf", "pptx", "pptm", "key", "html", "htm"] }],
+        filters: [{ name: "Presentations", extensions: PRESENTATION_EXTENSIONS }],
       });
       if (!path || Array.isArray(path)) return;
       chosenPath = path;
@@ -100,6 +112,8 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; pat
       cleanup();
       resolve({ talkMin, qaMin, path: chosenPath });
     }
+    settingsOverlay.addEventListener("keydown", onKey);
+    fileButton.focus();
     continueButton.addEventListener("click", onContinue);
     cancelButton.addEventListener("click", onCancel);
     fileButton.addEventListener("click", onChooseFile);
@@ -107,25 +121,31 @@ function showTimerSettingsModal(): Promise<{ talkMin: number; qaMin: number; pat
   });
 }
 
-export async function openPresentationFlow(
+export const PRESENTATION_EXTENSIONS = ["pdf", "pptx", "pptm", "key", "html", "htm"];
+
+/** Opens a file straight away with the given durations (the track program's path). */
+export async function openPresentationFile(
+  path: string,
+  talkMin: number,
+  qaMin: number,
   onError: (message: string) => void
 ): Promise<{ filename: string } | null> {
-  const result = await showTimerSettingsModal();
-  if (!result) return null;
-
   loadingOverlay.classList.add("modal-open");
   try {
-    await invoke("open_presentation", {
-      path: result.path,
-      talkDurationSecs: result.talkMin * 60,
-      qaDurationSecs: result.qaMin * 60,
-    });
-    const filename = result.path.split(/[\\/]/).pop() ?? result.path;
-    return { filename };
+    await invoke("open_presentation", { path, talkDurationSecs: talkMin * 60, qaDurationSecs: qaMin * 60 });
+    return { filename: path.split(/[\\/]/).pop() ?? path };
   } catch (e) {
     onError(pipelineErrorToUserMessage(String(e)));
     return null;
   } finally {
     loadingOverlay.classList.remove("modal-open");
   }
+}
+
+export async function openPresentationFlow(
+  onError: (message: string) => void
+): Promise<{ filename: string } | null> {
+  const result = await showTimerSettingsModal();
+  if (!result) return null;
+  return openPresentationFile(result.path, result.talkMin, result.qaMin, onError);
 }

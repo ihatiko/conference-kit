@@ -6,7 +6,6 @@ use super::render::text::{font_width, render_text_block, split_into_runs, Align,
 use super::render::{builds, charts, rasterize, tables};
 use super::{schema, slide_tree};
 use schema::tsch::generated;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::deck::{Slide, SlideContent};
 use crate::pipeline::chart_render;
 use crate::pipeline::PipelineError;
@@ -81,6 +80,22 @@ const DEFAULT_CHART_LABEL_SIZE: f32 = 18.0;
 /// when a deck uses another count.
 const KEYNOTE_VALUE_STEPS: u32 = 4;
 
+/// A size a real slide can have. The raster height follows the aspect
+/// ratio, so a file claiming 0.01×1000 pt would ask for a ~2-billion-pixel
+/// tall image; anything outside these bounds is treated as no size at all.
+fn is_slide_size(w: f32, h: f32) -> bool {
+    (1.0..=100_000.0).contains(&w) && (1.0..=100_000.0).contains(&h) && (0.1..=10.0).contains(&(w / h))
+}
+
+/// Tables beyond these are not slide content, and their sizes come from the
+/// file: a crafted row count would otherwise allocate gigabytes.
+const MAX_TABLE_ROWS: u32 = 10_000;
+const MAX_TABLE_COLUMNS: u32 = 1_000;
+
+/// The longest side, in pixels, a chart is rasterized at; larger charts
+/// render at a lower scale instead of a bigger image.
+const MAX_CHART_PX: f32 = 8192.0;
+
 /// Keynote's own default 16:9 slide canvas, used only when the deck carries
 /// no readable `KN.ShowArchive`.
 const DEFAULT_SLIDE_SIZE: (f32, f32) = (1024.0, 576.0);
@@ -147,36 +162,9 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
             overlays: Vec::new(),
         })
     };
-    in_parallel(&nodes, render_slide).into_iter().collect()
+    crate::pipeline::in_parallel(&nodes, render_slide).into_iter().collect()
 }
 
-/// `work` over every item on all cores, results in the items' order. Workers
-/// pull the next index from a shared counter, so a few heavy slides do not
-/// leave the other cores idle.
-fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
-    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..workers)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(item) = items.get(index) else { return mine };
-                        mine.push((index, work(item)));
-                    }
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|handle| handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-            .collect()
-    });
-    done.sort_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, result)| result).collect()
-}
 
 struct Renderer<'a> {
     key_path: &'a Path,
@@ -217,7 +205,7 @@ impl<'a> Renderer<'a> {
             .filter(|m| m.message_type == message_type::SHOW)
             .find_map(|m| schema::kn::ShowArchive::decode(m.payload.as_slice()).ok())
             .map(|show| (show.size.width, show.size.height))
-            .filter(|(w, h)| *w > 0.0 && *h > 0.0)
+            .filter(|&(w, h)| is_slide_size(w, h))
             .unwrap_or(DEFAULT_SLIDE_SIZE);
 
         Self { key_path, by_id, data_files, slide_size }
@@ -646,6 +634,12 @@ impl<'a> Renderer<'a> {
             .ok_or_else(|| failed("model is not a decodable TST.TableModelArchive".into()))?;
         let store = &model.data_store;
 
+        if model.number_of_rows > MAX_TABLE_ROWS || model.number_of_columns > MAX_TABLE_COLUMNS {
+            return Err(failed(format!(
+                "a {}×{} table is beyond what a slide can show",
+                model.number_of_rows, model.number_of_columns
+            )));
+        }
         let (table_x, table_y, _, _) = geometry_box(info.super_.geometry.as_ref());
         let row_sizes = self.header_sizes(
             store.row_headers.buckets.iter().map(|r| r.identifier),
@@ -852,11 +846,11 @@ impl<'a> Renderer<'a> {
         // it. Margins sized in label heights leave room for them, and the
         // chart renders at CHART_SCALE px per point so it stays sharp.
         let [left, top, right, bottom] = [3.0, 1.0, 1.0, 2.0].map(|lines| lines * font_size);
-        let k = CHART_SCALE;
+        let (full_w, full_h) = (w + left + right, h + top + bottom);
+        let k = CHART_SCALE.min(MAX_CHART_PX / full_w.max(full_h).max(1.0));
         spec.style.label_font = Some(((font_size * k) as f64, family));
         spec.style.plot_insets = Some([left, top, right, bottom].map(|m| (m * k) as f64));
         spec.style.value_steps = Some(KEYNOTE_VALUE_STEPS);
-        let (full_w, full_h) = (w + left + right, h + top + bottom);
 
         // Propagates as ChartRenderFailed, untouched: a chart we recognized
         // and could not draw is a real failure. Turning it into a warning
@@ -1255,6 +1249,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plausible_slide_size_is_taken_from_the_file() {
+        assert!(is_slide_size(1920.0, 1080.0));
+        assert!(!is_slide_size(0.01, 1000.0), "would be a ~2e9 px tall raster");
+        assert!(!is_slide_size(0.0, 768.0));
+        assert!(!is_slide_size(f32::NAN, 768.0));
+        assert!(!is_slide_size(1e9, 1e9));
+    }
+
+    #[test]
     fn a_title_placeholder_renders_its_text() {
         let placeholder = schema::kn::PlaceholderArchive {
             super_: schema::tswp::ShapeInfoArchive {
@@ -1325,19 +1328,6 @@ mod tests {
         let second = svg.find(r#"x="2""#).unwrap();
         let third = svg.find(r#"x="3""#).unwrap();
         assert!(first < second && second < third, "drawables must paint back-to-front: {svg}");
-    }
-
-    #[test]
-    fn in_parallel_keeps_the_items_order() {
-        let items: Vec<u64> = (0..100).collect();
-
-        let squares = in_parallel(&items, |n| {
-            // uneven work, so workers finish out of order
-            std::thread::sleep(std::time::Duration::from_micros(100 - n));
-            n * n
-        });
-
-        assert_eq!(squares, items.iter().map(|n| n * n).collect::<Vec<_>>());
     }
 
     #[test]

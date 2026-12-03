@@ -1,6 +1,27 @@
 <!doctype html>
 <html>
-  <head><meta charset="utf-8" /><title>Audience</title></head>
+  <head>
+    <meta charset="utf-8" /><title>Audience</title>
+    <style>
+      .interlude {
+        position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
+        padding: 9vh 8vw 7vh; background: #0b0e12; color: #eef1f5; box-sizing: border-box;
+        opacity: 0; visibility: hidden; transition: opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.45s;
+      }
+      .interlude.is-shown { opacity: 1; visibility: visible; transition-delay: 0s; }
+      .interlude-main { max-width: 72vw; }
+      .interlude-title { margin: 0; font-size: clamp(40px, 5.6vw, 96px); font-weight: 700; line-height: 1.05; letter-spacing: -0.025em; text-wrap: balance; }
+      .interlude-sub { margin: 2.6vh 0 0; font-size: clamp(20px, 2vw, 34px); color: #b4bcc8; }
+      .interlude-sub b { color: #35c7c2; font-weight: 650; font-variant-numeric: tabular-nums; }
+      .interlude-later { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.4vh; max-width: 72vw; }
+      .interlude-later li { display: grid; grid-template-columns: 6.5ch 1fr; gap: 2vw; font-size: clamp(16px, 1.45vw, 26px); color: #8f98a6; }
+      .interlude-later time { color: #c7ccd4; font-variant-numeric: tabular-nums; }
+      .interlude-later span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .interlude-foot { display: flex; justify-content: space-between; align-items: baseline; margin-top: 5vh; font-size: clamp(14px, 1.2vw, 22px); color: #6b7480; }
+      .interlude-clock { font-variant-numeric: tabular-nums; color: #b4bcc8; }
+      @media (prefers-reduced-motion: reduce) { .interlude { transition: none; } }
+    </style>
+  </head>
   <body style="margin:0;background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',system-ui,sans-serif;">
     <div id="stage" style="width:100vw;height:100vh;transition:filter 0.2s ease;"></div>
 
@@ -16,6 +37,17 @@
         <button id="notes-export-confirm" style="width:100%;background:#35c7c2;border:1px solid #35c7c2;color:#08211f;font-size:13.5px;font-weight:650;padding:11px 0;border-radius:10px;cursor:pointer;font-family:inherit;">Показать всё равно</button>
       </div>
     </div>
+
+    <section id="interlude" class="interlude" aria-live="polite">
+      <div class="interlude-main">
+        <h1 class="interlude-title" id="interlude-title"></h1>
+        <p class="interlude-sub" id="interlude-sub"></p>
+      </div>
+      <div>
+        <ul class="interlude-later" id="interlude-later"></ul>
+        <div class="interlude-foot"><span id="interlude-track"></span><span class="interlude-clock" id="interlude-clock"></span></div>
+      </div>
+    </section>
 
     <script type="module" src="/audience.ts"></script>
   </body>

@@ -20,6 +20,7 @@ pub struct TimerSnapshot {
 }
 
 pub struct PresentationState {
+    deck_id: u64,
     deck: Deck,
     current: usize,
     current_frame: usize,
@@ -32,7 +33,9 @@ pub struct PresentationState {
 
 impl PresentationState {
     pub fn new(deck: Deck, talk_duration_secs: u64, qa_duration_secs: u64) -> Self {
+        static NEXT_DECK_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            deck_id: NEXT_DECK_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             deck,
             current: 0,
             current_frame: 0,
@@ -42,6 +45,10 @@ impl PresentationState {
             qa_started_at: None,
             qa_budget_secs: None,
         }
+    }
+
+    pub fn deck_id(&self) -> u64 {
+        self.deck_id
     }
 
     pub fn current_index(&self) -> usize {
@@ -241,7 +248,7 @@ mod tests {
             web_html: Some("<html></html>".into()),
             slides: (1..=pages)
                 .map(|page| Slide {
-                    content: SlideContent::Web { deck: 1, page, title: String::new(), clicks: 0 },
+                    content: SlideContent::Web { deck: 1, page, title: String::new(), clicks: 0, driver: crate::deck::WebDriver::Slidev },
                     notes: None,
                     is_probably_notes_export: false,
                     overlays: Vec::new(),

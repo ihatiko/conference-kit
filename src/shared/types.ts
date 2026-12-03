@@ -2,7 +2,7 @@ export type SlideContent =
   | { kind: "Image"; base64_png: string }
   | { kind: "Html"; markup: string }
   | { kind: "ImageFrames"; base64_pngs: string[] }
-  | { kind: "Web"; deck: number; page: number; title: string; clicks: number };
+  | { kind: "Web"; deck: number; page: number; title: string; clicks: number; driver: "Slidev" | "Keys" };
 
 export type OverlayContent =
   | { kind: "Video"; mime: string; base64_data: string }
@@ -34,6 +34,7 @@ export interface TimerSnapshot {
 }
 
 export interface SlideChangedPayload {
+  deck_id: number;
   current: SlideLike;
   next: SlideLike | null;
   current_index: number;

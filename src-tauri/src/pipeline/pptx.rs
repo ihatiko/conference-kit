@@ -3,11 +3,12 @@ use crate::pipeline::chart_overlay::extract_chart_overlays;
 use crate::pipeline::notes::extract_notes;
 use crate::pipeline::video_overlay::extract_video_overlays;
 use crate::pipeline::PipelineError;
-use pptx2html_core::{convert_file_with_options_metadata, get_info, ConversionOptions};
+use pptx2html_core::{convert_bytes_with_options_metadata, get_info_from_bytes, ConversionOptions};
 use std::path::Path;
 
 pub fn render_pptx(path: &Path) -> Result<Vec<Slide>, PipelineError> {
-    let info = get_info(path).map_err(|e| PipelineError::PptxConversionFailed(e.to_string()))?;
+    let bytes = std::fs::read(path)?;
+    let info = get_info_from_bytes(&bytes).map_err(|e| PipelineError::PptxConversionFailed(e.to_string()))?;
     let notes = extract_notes(path).unwrap_or_else(|_| vec![None; info.slide_count]);
     // A video/chart-overlay extraction failure degrades to no overlays for
     // that file (falls back to pptx2html-core's own poster image / inert
@@ -18,33 +19,37 @@ pub fn render_pptx(path: &Path) -> Result<Vec<Slide>, PipelineError> {
     let chart_overlays = extract_chart_overlays(path, info.width_px as f32, info.height_px as f32)
         .unwrap_or_else(|_| vec![Vec::new(); info.slide_count]);
 
-    let mut slides = Vec::with_capacity(info.slide_count);
-    for i in 0..info.slide_count {
-        let opts = ConversionOptions {
-            // slide_indices is 1-based.
-            slide_indices: Some(vec![i + 1]),
-            ..Default::default()
-        };
-        let result = convert_file_with_options_metadata(path, &opts)
-            .map_err(|e| PipelineError::PptxConversionFailed(format!("slide {i}: {e}")))?;
+    // pptx2html-core renders one slide per call but parses the whole package
+    // each time (its parse-once API is crate-private), so the slides are
+    // converted side by side across cores from one read of the file.
+    let indices: Vec<usize> = (0..info.slide_count).collect();
+    let converted = crate::pipeline::in_parallel(&indices, |&i| {
+        // slide_indices is 1-based.
+        let opts = ConversionOptions { slide_indices: Some(vec![i + 1]), ..Default::default() };
+        convert_bytes_with_options_metadata(&bytes, &opts)
+            .map_err(|e| PipelineError::PptxConversionFailed(format!("slide {i}: {e}")))
+    });
 
-        slides.push(Slide {
-            content: SlideContent::Html {
-                markup: strip_global_style_leaks(&strip_diagnostics_script(&result.html)),
-            },
-            notes: notes.get(i).cloned().flatten(),
-            is_probably_notes_export: false,
-            overlays: video_overlays
-                .get(i)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .chain(chart_overlays.get(i).cloned().unwrap_or_default())
-                .collect(),
-        });
-    }
-
-    Ok(slides)
+    converted
+        .into_iter()
+        .enumerate()
+        .map(|(i, result)| {
+            Ok(Slide {
+                content: SlideContent::Html {
+                    markup: strip_global_style_leaks(&strip_diagnostics_script(&result?.html)),
+                },
+                notes: notes.get(i).cloned().flatten(),
+                is_probably_notes_export: false,
+                overlays: video_overlays
+                    .get(i)
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .chain(chart_overlays.get(i).cloned().unwrap_or_default())
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 // pptx2html-core embeds a `<script type="application/json"

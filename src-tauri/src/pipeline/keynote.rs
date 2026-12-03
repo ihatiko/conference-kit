@@ -4,11 +4,15 @@ use std::process::Command;
 
 const KEYNOTE_APP_PATH: &str = "/Applications/Keynote.app";
 
-/// ponytail: checks for the app bundle at its default install path rather
-/// than querying LaunchServices — upgrade to `mdfind kMDItemCFBundleIdentifier
-/// == 'com.apple.iWork.Keynote'` if speakers turn out to install it elsewhere.
+/// Keynote at its usual place, or anywhere Spotlight knows it by its bundle
+/// id (a second disk, ~/Applications, a renamed copy): AppleScript's
+/// `tell application "Keynote"` finds it there too.
 pub fn is_keynote_installed() -> bool {
     is_app_installed_at(Path::new(KEYNOTE_APP_PATH))
+        || Command::new("/usr/bin/mdfind")
+            .arg("kMDItemCFBundleIdentifier == 'com.apple.iWork.Keynote'")
+            .output()
+            .is_ok_and(|out| out.status.success() && !out.stdout.trim_ascii().is_empty())
 }
 
 /// Split out from `is_keynote_installed` purely so the true/false branches

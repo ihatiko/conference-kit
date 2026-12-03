@@ -23,6 +23,8 @@ pub struct MonitorInfo {
     pub work_y: i32,
     pub work_width: u32,
     pub work_height: u32,
+    /// The Mac's own panel, as macOS itself reports it.
+    pub builtin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,36 +33,17 @@ pub enum WindowPlan {
     SingleScreen { screen: MonitorInfo },
 }
 
-/// Identifies the built-in display two ways, in order:
-/// 1. Name contains "built-in" (works when the OS/toolkit actually returns
-///    a human-readable name like "Built-in Retina Display").
-/// 2. Falls back to the monitor at the global origin (0, 0) — on macOS this
-///    is always whichever display is set as "primary" (holds the menu bar),
-///    which for the overwhelming majority of real setups is the laptop's
-///    own panel, since rearranging that takes a deliberate System Settings
-///    change most people never make.
-///
-/// ponytail: verified against a real 3-monitor rig (1 built-in + 2 external)
-/// where Tauri/wry reported every monitor's name as a synthetic "Monitor
-/// #12345" — heuristic (1) never matches on that hardware/toolkit
-/// combination, so (2) is what actually carries this case, not a rare
-/// fallback. If more than one non-built-in monitor is connected, the first
-/// one found becomes the audience screen — upgrade path is a manual screen
-/// picker (already noted as a future idea in the spec) if speakers
-/// regularly run 3+ monitors, or a real `CGDisplayIsBuiltin` check (not
-/// exposed by Tauri's cross-platform `Monitor` type, would need raw
-/// AppKit/objc2 access to `NSScreen` bypassing Tauri) if the origin
-/// heuristic ever proves wrong for someone's display arrangement.
+/// The speaker's screen is the Mac's own panel; with none (a closed lid,
+/// a desktop Mac) it is the primary display, the one at the global origin.
+/// Every other display is the room's; with several, the first in the
+/// canonical order `current_monitors` sorts into.
 pub fn choose_roles(monitors: &[MonitorInfo]) -> WindowPlan {
     if monitors.len() < 2 {
         let screen = monitors.first().cloned().expect("at least one monitor must exist");
         return WindowPlan::SingleScreen { screen };
     }
 
-    let builtin = monitors
-        .iter()
-        .find(|m| m.name.to_lowercase().contains("built-in"))
-        .or_else(|| monitors.iter().find(|m| m.x == 0 && m.y == 0));
+    let builtin = monitors.iter().find(|m| m.builtin).or_else(|| monitors.iter().find(|m| m.x == 0 && m.y == 0));
 
     match builtin {
         Some(speaker) => {
@@ -158,6 +141,46 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Top-left corners, in points, of the displays macOS marks as built in.
+/// Tauri's monitor type does not carry that flag, so CoreGraphics is asked
+/// directly, and a monitor is matched to a display by where it sits.
+#[cfg(target_os = "macos")]
+fn builtin_display_origins() -> Vec<(i32, i32)> {
+    #[repr(C)]
+    struct CGRect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayIsBuiltin(display: u32) -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+    }
+    let mut displays = [0u32; 32];
+    let mut count = 0u32;
+    // SAFETY: the buffer holds `max` ids and CoreGraphics writes at most that many.
+    if unsafe { CGGetActiveDisplayList(displays.len() as u32, displays.as_mut_ptr(), &mut count) } != 0 {
+        return Vec::new();
+    }
+    displays[..count as usize]
+        .iter()
+        // SAFETY: plain queries on display ids CoreGraphics just returned.
+        .filter(|&&d| unsafe { CGDisplayIsBuiltin(d) } != 0)
+        .map(|&d| {
+            let bounds = unsafe { CGDisplayBounds(d) };
+            (bounds.x.round() as i32, bounds.y.round() as i32)
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn builtin_display_origins() -> Vec<(i32, i32)> {
+    Vec::new()
+}
+
 fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
     let window = app.get_webview_window("speaker").expect("speaker window must exist");
     let mut monitors: Vec<MonitorInfo> = window
@@ -173,6 +196,8 @@ fn current_monitors(app: &AppHandle) -> tauri::Result<Vec<MonitorInfo>> {
             work_y: m.work_area().position.y,
             work_width: m.work_area().size.width,
             work_height: m.work_area().size.height,
+            builtin: builtin_display_origins()
+                .contains(&((m.position().x as f64 / m.scale_factor()).round() as i32, (m.position().y as f64 / m.scale_factor()).round() as i32)),
         })
         .collect();
     // available_monitors() doesn't guarantee stable ordering across calls.
@@ -197,22 +222,24 @@ fn topology(monitors: &[MonitorInfo]) -> Vec<(String, i32, i32, u32, u32)> {
     monitors.iter().map(|m| (m.name.clone(), m.x, m.y, m.width, m.height)).collect()
 }
 
-/// ponytail: polls every second instead of subscribing to macOS's
-/// NSApplicationDidChangeScreenParametersNotification via objc2 — a ~1s
-/// worst-case delay reacting to a projector cable drop is imperceptible
-/// during a talk, and this avoids hand-written AppKit FFI. Upgrade to a
-/// native notification subscription if 1s ever proves too slow in practice.
+/// Checks the displays once a second: a projector plugged in or dropped is
+/// picked up within that second, which no one in the room can tell from
+/// instant, and the check is the same `current_monitors` the start uses.
 pub fn watch_for_display_changes(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut last_topology = topology(&current_monitors(&app).unwrap_or_default());
+        let mut placed = !current_monitors(&app).unwrap_or_default().is_empty();
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
+            // A clamshell Mac can report no display for a moment while the
+            // external one reconnects; wait for a real one.
             let monitors = match current_monitors(&app) {
-                Ok(m) => m,
-                Err(_) => continue,
+                Ok(m) if !m.is_empty() => m,
+                _ => continue,
             };
             let new_topology = topology(&monitors);
-            if new_topology != last_topology {
+            if new_topology != last_topology || !placed {
+                placed = true;
                 let plan = choose_roles(&monitors);
                 let _ = apply_plan(&app, &plan);
                 last_topology = new_topology;
@@ -224,9 +251,13 @@ pub fn watch_for_display_changes(app: AppHandle) {
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let monitors = current_monitors(app)?;
     eprintln!("[presenter-kit] detected monitors: {monitors:?}");
-    let plan = choose_roles(&monitors);
-    eprintln!("[presenter-kit] chosen plan: {plan:?}");
-    apply_plan(app, &plan)?;
+    // With no display reported yet, the watcher places the windows once
+    // one appears.
+    if !monitors.is_empty() {
+        let plan = choose_roles(&monitors);
+        eprintln!("[presenter-kit] chosen plan: {plan:?}");
+        apply_plan(app, &plan)?;
+    }
     watch_for_display_changes(app.clone());
     Ok(())
 }
@@ -246,6 +277,7 @@ mod tests {
             work_y: work.1,
             work_width: work.2,
             work_height: work.3,
+            builtin: false,
         }
     }
 
@@ -289,6 +321,7 @@ mod tests {
             work_y: y,
             work_width: w,
             work_height: h,
+            builtin: false,
         }
     }
 
@@ -349,6 +382,14 @@ mod tests {
         let b = monitor("LG UltraFine", 3840, 0, 2560, 1440);
         let plan = choose_roles(&[a.clone(), b.clone()]);
         assert_eq!(plan, WindowPlan::DualScreen { speaker: a, audience: b });
+    }
+
+    #[test]
+    fn the_macs_own_panel_is_the_speakers_even_when_the_projector_is_primary() {
+        let projector = monitor("Monitor #17122", 0, 0, 1920, 1080);
+        let panel = MonitorInfo { builtin: true, ..monitor("Monitor #41055", 1920, 0, 1512, 982) };
+        let plan = choose_roles(&[projector.clone(), panel.clone()]);
+        assert_eq!(plan, WindowPlan::DualScreen { speaker: panel, audience: projector });
     }
 
     #[test]

@@ -17,6 +17,28 @@ pub struct Archive {
     pub messages: Vec<RawMessage>,
 }
 
+/// The most a single `.iwa` entry may decompress to, and the most any one
+/// zip entry may hold. Real decks are far below; a crafted file must not
+/// make the process allocate without bound (an allocation failure aborts
+/// it outright).
+const MAX_ENTRY_BYTES: u64 = 1 << 30;
+
+/// Reads a zip entry whole, refusing one larger than `limit` (in the app,
+/// `MAX_ENTRY_BYTES`) whatever size its header claims.
+fn read_entry(entry: &mut impl std::io::Read, declared_size: u64, limit: u64) -> Result<Vec<u8>, PipelineError> {
+    use std::io::Read;
+    let too_big = || PipelineError::KeynoteRenderFailed("a file inside the .key package is too large".into());
+    if declared_size > limit {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity(declared_size as usize);
+    entry.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_big());
+    }
+    Ok(bytes)
+}
+
 /// Decodes iWork's `.iwa` Snappy framing: a sequence of 4-byte-header
 /// chunks (type byte `0x00` + 3-byte little-endian compressed length),
 /// each followed by that many bytes of raw Snappy-compressed data.
@@ -46,6 +68,15 @@ fn unsnap(framed: &[u8]) -> Result<Vec<u8>, PipelineError> {
             ));
         }
         let chunk = &framed[pos..pos + len];
+        // Snappy states the output size up front: a few bytes can claim 4 GiB.
+        let claimed = snap::raw::decompress_len(chunk).map_err(|e| {
+            PipelineError::KeynoteSchemaUnrecognized(format!("Snappy decompress failed: {e}"))
+        })?;
+        if (out.len() + claimed) as u64 > MAX_ENTRY_BYTES {
+            return Err(PipelineError::KeynoteSchemaUnrecognized(
+                "Snappy data decompresses beyond what a deck's part can be".into(),
+            ));
+        }
         let decompressed = snap::raw::Decoder::new()
             .decompress_vec(chunk)
             .map_err(|e| {
@@ -68,7 +99,7 @@ pub fn parse_messages(decompressed: &[u8]) -> Result<Vec<RawMessage>, PipelineEr
             PipelineError::KeynoteSchemaUnrecognized(format!("bad ArchiveInfo length prefix: {e}"))
         })?;
         let start = cursor.position() as usize;
-        let end = start + envelope_len;
+        let end = start.saturating_add(envelope_len);
         if end > decompressed.len() {
             return Err(PipelineError::KeynoteSchemaUnrecognized(
                 "ArchiveInfo envelope truncated".into(),
@@ -82,7 +113,7 @@ pub fn parse_messages(decompressed: &[u8]) -> Result<Vec<RawMessage>, PipelineEr
         let mut payload_pos = end;
         for info in &envelope.message_infos {
             let len = info.length as usize;
-            let payload_end = payload_pos + len;
+            let payload_end = payload_pos.saturating_add(len);
             if payload_end > decompressed.len() {
                 return Err(PipelineError::KeynoteSchemaUnrecognized(
                     "message payload truncated".into(),
@@ -120,8 +151,8 @@ pub fn open(path: &Path) -> Result<Archive, PipelineError> {
             continue;
         }
         found_iwa = true;
-        let mut framed = Vec::new();
-        std::io::copy(&mut entry, &mut framed)?;
+        let size = entry.size();
+        let framed = read_entry(&mut entry, size, MAX_ENTRY_BYTES)?;
         let decompressed = unsnap(&framed)?;
         messages.extend(parse_messages(&decompressed)?);
     }
@@ -152,18 +183,58 @@ pub fn resolve_data_reference(
             "data reference '{package_path}' not found: {e}"
         ))
     })?;
-    let mut bytes = Vec::new();
-    std::io::copy(&mut entry, &mut bytes)?;
-    let mime = match Path::new(package_path)
+    let size = entry.size();
+    let bytes = read_entry(&mut entry, size, MAX_ENTRY_BYTES)?;
+    let ext = Path::new(package_path)
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
-    {
-        Some(ext) if ext == "png" => "image/png",
-        Some(ext) if ext == "jpg" || ext == "jpeg" => "image/jpeg",
-        _ => "application/octet-stream",
+        .unwrap_or_default();
+    picture_for_svg(bytes, &ext, package_path)
+}
+
+/// Picture bytes in a form the slide's SVG renderer draws: PNG, JPEG, GIF,
+/// WebP and SVG as they are; anything else Keynote keeps (HEIC from an
+/// iPhone, TIFF, PDF, BMP…) converted to PNG by macOS's own `sips`. A
+/// picture that cannot be converted is an error, never a silent gap.
+fn picture_for_svg(bytes: Vec<u8>, ext: &str, package_path: &str) -> Result<(Vec<u8>, String), PipelineError> {
+    let mime = match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return Ok((converted_to_png(&bytes, ext, package_path)?, "image/png".into())),
     };
-    Ok((bytes, mime.to_string()))
+    Ok((bytes, mime.into()))
+}
+
+fn converted_to_png(bytes: &[u8], ext: &str, package_path: &str) -> Result<Vec<u8>, PipelineError> {
+    let failed = |why: String| PipelineError::KeynoteRenderFailed(format!("picture '{package_path}' could not be read: {why}"));
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "presenter-kit-picture-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+    let source = dir.join(format!("picture.{}", if ext.is_empty() { "bin" } else { ext }));
+    let target = dir.join("picture.png");
+    let converted = std::fs::write(&source, bytes).map_err(|e| failed(e.to_string())).and_then(|()| {
+        let output = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "png"])
+            .arg(&source)
+            .arg("--out")
+            .arg(&target)
+            .output()
+            .map_err(|e| failed(e.to_string()))?;
+        if !output.status.success() || !target.exists() {
+            return Err(failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        }
+        std::fs::read(&target).map_err(|e| failed(e.to_string()))
+    });
+    std::fs::remove_dir_all(&dir).ok();
+    converted
 }
 
 #[cfg(test)]
@@ -181,6 +252,50 @@ mod tests {
         ];
         frame.extend_from_slice(&compressed);
         frame
+    }
+
+    #[test]
+    fn pictures_the_renderer_cannot_draw_are_converted_and_garbage_is_an_error() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("presenter-kit-test-tiff-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("in.png"), &png).unwrap();
+        let tiff = dir.join("out.tiff");
+        let made = std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", "tiff"])
+            .arg(dir.join("in.png"))
+            .arg("--out")
+            .arg(&tiff)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+
+        let (bytes, mime) = picture_for_svg(std::fs::read(&tiff).unwrap(), "tiff", "Data/photo.tiff").unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
+
+        assert_eq!(picture_for_svg(vec![1], "gif", "Data/a.gif").unwrap().1, "image/gif");
+        assert!(picture_for_svg(b"not a picture".to_vec(), "heic", "Data/b.heic").is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_entry_bigger_than_its_header_says_is_still_refused() {
+        use std::io::Read;
+        assert!(read_entry(&mut std::io::repeat(0).take(1000), 10, 100).is_err(), "header lies low");
+        assert!(read_entry(&mut std::io::repeat(0).take(5), 101, 100).is_err(), "header says too big");
+        assert_eq!(read_entry(&mut &b"abc"[..], 3, 100).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn a_huge_envelope_length_is_a_parse_error_not_a_panic() {
+        let mut stream = Vec::new();
+        prost::encode_length_delimiter(usize::MAX - 1, &mut stream).unwrap();
+        stream.extend_from_slice(&[0; 8]);
+        assert!(matches!(parse_messages(&stream), Err(PipelineError::KeynoteSchemaUnrecognized(_))));
     }
 
     #[test]

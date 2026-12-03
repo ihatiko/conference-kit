@@ -1,12 +1,13 @@
-//! HTML decks: a single-file Slidev export, shown live in the app's WebViews.
-//! Here we only read what the app state needs up front — how many slides
-//! there are, their titles and the speaker notes.
+//! HTML decks, shown live in the app's WebViews: a single-file Slidev export
+//! by its slides, any other page as one slide stepped with arrow keys. Here
+//! we only read what the app state needs up front — how many slides there
+//! are, their titles and the speaker notes.
 //! Spec: docs/superpowers/specs/2026-12-03-html-decks-design.md
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::deck::{Slide, SlideContent};
+use crate::deck::{Slide, SlideContent, WebDriver};
 
 use super::PipelineError;
 
@@ -16,13 +17,43 @@ static NEXT_DECK_ID: AtomicU32 = AtomicU32::new(1);
 
 pub fn render_html(path: &Path) -> Result<(Vec<Slide>, String), PipelineError> {
     let html = std::fs::read_to_string(path)?;
-    let slides = slidev_slides(&html)?;
+    let slides = if is_slidev(&html) {
+        slidev_slides(&html)?
+    } else {
+        let title = page_title(&html)
+            .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        vec![page_slide(title)]
+    };
     Ok((slides, html))
 }
 
+fn is_slidev(html: &str) -> bool {
+    html.contains("<meta property=\"slidev:version\"")
+}
+
+/// A page with its own way of showing slides: one slide, stepped by keys.
+fn page_slide(title: String) -> Slide {
+    let deck = NEXT_DECK_ID.fetch_add(1, Ordering::Relaxed);
+    Slide {
+        content: SlideContent::Web { deck, page: 1, title, clicks: 0, driver: WebDriver::Keys },
+        notes: None,
+        is_probably_notes_export: false,
+        overlays: Vec::new(),
+    }
+}
+
+/// The text of the page's `<title>`, unless it is empty or a bundler's
+/// placeholder ("Bundled Page") that says nothing about the talk.
+fn page_title(html: &str) -> Option<String> {
+    let open = html.find("<title>")? + "<title>".len();
+    let close = open + html[open..].find("</title>")?;
+    Some(decode_entities(html[open..close].trim())).filter(|t| !t.is_empty() && t != "Bundled Page")
+}
+
 fn slidev_slides(html: &str) -> Result<Vec<Slide>, PipelineError> {
-    let not_slidev = || PipelineError::UnsupportedHtml("only Slidev HTML exports are supported".into());
-    if !html.contains("<meta property=\"slidev:version\"") {
+    let not_slidev = || PipelineError::UnsupportedHtml("the Slidev export's slides could not be read".into());
+    if !is_slidev(html) {
         return Err(not_slidev());
     }
     let deck = NEXT_DECK_ID.fetch_add(1, Ordering::Relaxed);
@@ -48,7 +79,7 @@ fn slidev_slides(html: &str) -> Result<Vec<Slide>, PipelineError> {
         slides.push((
             page,
             Slide {
-                content: SlideContent::Web { deck, page, title, clicks: 0 },
+                content: SlideContent::Web { deck, page, title, clicks: 0, driver: WebDriver::Slidev },
                 notes,
                 is_probably_notes_export: false,
                 overlays: Vec::new(),
@@ -245,9 +276,29 @@ mod tests {
     }
 
     #[test]
-    fn html_that_is_not_a_slidev_export_is_refused() {
-        for html in ["<html><body>hi</body></html>", &bundle("nothing here")] {
-            assert!(matches!(slidev_slides(html), Err(PipelineError::UnsupportedHtml(_))));
+    fn a_slidev_export_whose_slides_cannot_be_read_is_refused() {
+        assert!(matches!(slidev_slides(&bundle("nothing here")), Err(PipelineError::UnsupportedHtml(_))));
+    }
+
+    #[test]
+    fn any_other_page_is_one_slide_stepped_by_keys_and_named_by_its_title() {
+        let dir = std::env::temp_dir().join(format!("presenter-kit-html-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let titled = dir.join("talk.html");
+        std::fs::write(&titled, "<html><head><title> A &amp; B </title></head><body>hi</body></html>").unwrap();
+        let bundled = dir.join("Мой доклад.html");
+        std::fs::write(&bundled, "<html><head><title>Bundled Page</title></head></html>").unwrap();
+
+        for (path, expected) in [(&titled, "A & B"), (&bundled, "Мой доклад")] {
+            let (slides, _) = render_html(path).unwrap();
+            assert_eq!(slides.len(), 1);
+            match &slides[0].content {
+                SlideContent::Web { page, title, driver, .. } => {
+                    assert_eq!((*page, title.as_str(), *driver), (1, expected, WebDriver::Keys))
+                }
+                _ => panic!("a page must be Web content"),
+            }
         }
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
