@@ -57,11 +57,12 @@ mod tests {
     use super::*;
 
     fn geometry(x: f32, y: f32, w: f32, h: f32, angle: f32) -> schema::tsd::GeometryArchive {
-        let mut g = schema::tsd::GeometryArchive::default();
-        g.position = Some(schema::tsp::Point { x, y });
-        g.size = Some(schema::tsp::Size { width: w, height: h });
-        g.angle = Some(angle);
-        g
+        schema::tsd::GeometryArchive {
+            position: Some(schema::tsp::Point { x, y }),
+            size: Some(schema::tsp::Size { width: w, height: h }),
+            angle: Some(angle),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -83,15 +84,17 @@ mod tests {
 
     #[test]
     fn render_shape_applies_solid_fill_color() {
-        let mut fill = schema::tsd::FillArchive::default();
-        fill.color = Some(schema::tsp::Color {
-            model: schema::tsp::color::ColorModel::Rgb as i32,
-            r: Some(1.0),
-            g: Some(0.0),
-            b: Some(0.0),
-            a: Some(1.0),
+        let fill = schema::tsd::FillArchive {
+            color: Some(schema::tsp::Color {
+                model: schema::tsp::color::ColorModel::Rgb as i32,
+                r: Some(1.0),
+                g: Some(0.0),
+                b: Some(0.0),
+                a: Some(1.0),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
 
         let fragment = render_shape(&geometry(0.0, 0.0, 10.0, 10.0, 0.0), Some(&fill), None);
 

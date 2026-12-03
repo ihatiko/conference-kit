@@ -295,7 +295,7 @@ mod tests {
     #[test]
     fn single_monitor_is_rehearsal_mode() {
         let m = monitor("Built-in Retina Display", 0, 0, 1512, 982);
-        let plan = choose_roles(&[m.clone()]);
+        let plan = choose_roles(std::slice::from_ref(&m));
         assert_eq!(plan, WindowPlan::SingleScreen { screen: m });
     }
 

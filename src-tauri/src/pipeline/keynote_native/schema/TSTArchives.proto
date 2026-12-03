@@ -1,0 +1,163 @@
+syntax = "proto2";
+
+// Trimmed from dunhamsteve/iwork's TSTArchives.proto to what the table
+// renderer reads: TSCE (formulas) and TSK (formats) references removed.
+import "TSPMessages.proto";
+import "TSDArchives.proto";
+import "TSSArchives.proto";
+import "TSTStylePropertyArchiving.proto";
+package TST;
+
+message TileRowInfo {
+  optional uint32 storage_version = 5;
+  required uint32 tileRowIndex = 1;
+  required uint32 cellCount = 2;
+  required bytes cellStorageBuffer = 3;
+  required bytes cellOffsets = 4;
+  // Not in the vendored upstream schema: Keynote 14.x writes storage_version 5
+  // cells here, with u16 offsets into the buffer (0xFFFF = empty column).
+  optional bytes cell_storage_buffer_v5 = 6;
+  optional bytes cell_offsets_v5 = 7;
+}
+
+message Tile {
+  required uint32 maxColumn = 1;
+  required uint32 maxRow = 2;
+  required uint32 numCells = 3;
+  required uint32 numrows = 4;
+  optional uint32 storage_version = 6;
+  repeated .TST.TileRowInfo rowInfos = 5;
+}
+
+message TileStorage {
+  message Tile {
+    required uint32 tileid = 1;
+    required .TSP.Reference tile = 2;
+  }
+  repeated .TST.TileStorage.Tile tiles = 1;
+}
+
+message TableDataList {
+  message ListEntry {
+    required uint32 key = 1;
+    required uint32 refcount = 2;
+    optional string string = 3;
+    optional .TSP.Reference reference = 4;
+    optional .TSP.Reference richTextPayload = 9;
+    optional .TSP.Reference comment_storage = 10;
+  }
+  enum ListType {
+    STRING = 1;
+    FORMAT = 2;
+    FORMULA = 3;
+    STYLE = 4;
+    FORMULA_ERROR = 5;
+    CUSTOM_FORMAT = 6;
+    MULTIPLE_CHOICE_LIST_FORMAT = 7;
+    RICH_TEXT_PAYLOAD = 8;
+    CONDITIONAL_STYLE = 9;
+    COMMENT_STORAGE = 10;
+  }
+  required .TST.TableDataList.ListType listType = 1;
+  required uint32 nextListID = 2;
+  repeated .TST.TableDataList.ListEntry entries = 3;
+}
+
+message HeaderStorageBucket {
+  message Header {
+    required uint32 index = 1;
+    required float size = 2;
+    required uint32 hidingState = 3;
+    required uint32 numberOfCells = 4;
+    optional .TSP.Reference cell_style = 5;
+    optional .TSP.Reference text_style = 6;
+  }
+  required uint32 bucketHashFunction = 1;
+  repeated .TST.HeaderStorageBucket.Header headers = 2;
+}
+
+message HeaderStorage {
+  required uint32 bucketHashFunction = 1;
+  repeated .TSP.Reference buckets = 2;
+}
+
+message DataStore {
+  required .TST.HeaderStorage rowHeaders = 1;
+  required .TSP.Reference columnHeaders = 2;
+  required .TST.TileStorage tiles = 3;
+  required .TSP.Reference stringTable = 4;
+  required .TSP.Reference styleTable = 5;
+  required .TSP.Reference formulaTable = 6;
+  optional .TSP.Reference formulaErrorTable = 12;
+  required .TSP.Reference formatTable = 11;
+  optional .TSP.Reference multipleChoiceListFormatTable = 16;
+  optional .TSP.Reference merge_region_map = 13;
+  optional .TSP.Reference customFormatTable = 15;
+  required uint32 nextRowStripID = 7;
+  required uint32 nextColumnStripID = 8;
+  optional uint32 storage_version = 14;
+  optional .TSP.Reference richTextPayloadTable = 17;
+  optional .TSP.Reference conditionalstyletable = 18;
+  optional .TSP.Reference commentStorageTable = 19;
+}
+
+message TableInfoArchive {
+  required .TSD.DrawableArchive super = 1;
+  required .TSP.Reference tableModel = 2;
+  optional .TSP.Reference editingState = 3;
+}
+
+message TableModelArchive {
+  required string table_id = 1;
+  optional string from_table_id = 43;
+  required .TSP.Reference table_style = 3;
+  required .TSP.Reference body_text_style = 24;
+  required .TSP.Reference header_row_text_style = 25;
+  required .TSP.Reference header_column_text_style = 26;
+  required .TSP.Reference footer_row_text_style = 27;
+  required .TSP.Reference body_cell_style = 18;
+  required .TSP.Reference header_row_style = 19;
+  required .TSP.Reference header_column_style = 20;
+  required .TSP.Reference footer_row_style = 21;
+  optional .TSP.Reference table_name_style = 30;
+  optional .TSP.Reference table_name_shape_style = 36;
+  required .TST.DataStore data_store = 4;
+  optional .TSP.Reference provider = 5;
+  required uint32 number_of_rows = 6;
+  required uint32 number_of_columns = 7;
+  required string table_name = 8;
+  optional bool table_name_enabled = 22;
+  optional double table_name_height = 33;
+  optional bool table_name_border_enabled = 37;
+  optional uint32 number_of_header_rows = 9;
+  optional uint32 number_of_header_columns = 10;
+  optional uint32 number_of_footer_rows = 11;
+  optional bool header_rows_frozen = 12;
+  optional bool header_columns_frozen = 13;
+  optional uint32 number_of_hidden_rows = 14;
+  optional uint32 number_of_hidden_columns = 15;
+  optional uint32 number_of_user_hidden_rows = 41;
+  optional uint32 number_of_user_hidden_columns = 42;
+  optional uint32 number_of_filtered_rows = 40;
+  required double default_row_height = 16;
+  required double default_column_width = 17;
+  required uint32 preset_index = 28;
+  optional bool repeating_header_rows_enabled = 29;
+  optional bool repeating_header_columns_enabled = 32;
+  optional bool style_apply_clears_all = 31;
+  optional .TSP.Reference hidden_state_formula_owner_for_columns = 34;
+  optional .TSP.Reference hidden_state_formula_owner_for_rows = 35;
+  optional .TSP.Reference filter_set = 38;
+}
+
+message TableStyleArchive {
+  required .TSS.StyleArchive super = 1;
+  optional uint32 override_count = 10 [default = 0];
+  optional .TST.TableStylePropertiesArchive table_properties = 11;
+}
+
+message CellStyleArchive {
+  required .TSS.StyleArchive super = 1;
+  optional uint32 override_count = 10 [default = 0];
+  optional .TST.CellStylePropertiesArchive cell_properties = 11;
+}

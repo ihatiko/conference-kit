@@ -3,3 +3,5 @@ These .proto files are vendored verbatim from dunhamsteve/iwork
 Sean Patrick O'Brien's reverse-engineering of Apple's undocumented iWork
 archive format. Not modified from upstream, except where a field is marked
 "Not in the vendored upstream schema" (added from real Keynote 14.x files).
+TSTArchives.proto and TSTStylePropertyArchiving.proto are trimmed to what
+the table renderer reads; each says what was removed at its top.

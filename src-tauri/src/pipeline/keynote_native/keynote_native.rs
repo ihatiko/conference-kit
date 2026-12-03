@@ -2,8 +2,8 @@ use super::archive::{self, Archive, RawMessage};
 use super::render::images::render_image;
 use super::render::shapes::{render_shape, SvgFragment};
 use super::render::svg_doc::{assemble_svg, ConversionWarning};
-use super::render::text::{render_text_block, split_into_runs, StyledRun};
-use super::render::{builds, charts, rasterize};
+use super::render::text::{render_text_block, split_into_runs, Align, RunStyle, StyledRun, TextBox};
+use super::render::{builds, charts, rasterize, tables};
 use super::{schema, slide_tree};
 use crate::deck::{Slide, SlideContent};
 use crate::pipeline::chart_render;
@@ -48,6 +48,12 @@ mod message_type {
     /// A texted shape's style: wraps `TSD.ShapeStyleArchive` as its `super`.
     pub const TSWP_SHAPE_STYLE: u32 = 2025;
     pub const TSD_SHAPE_STYLE: u32 = 3015;
+    pub const TABLE_MODEL: u32 = 6001;
+    pub const TILE: u32 = 6002;
+    pub const TABLE_STYLE: u32 = 6003;
+    pub const CELL_STYLE: u32 = 6004;
+    pub const TABLE_DATA_LIST: u32 = 6005;
+    pub const HEADER_STORAGE_BUCKET: u32 = 6006;
 }
 
 /// `TSCH.ChartArchive` has no `message_type` of its own: it is a proto2
@@ -177,6 +183,13 @@ impl<'a> Renderer<'a> {
         T::decode(self.by_id.get(&id)?.payload.as_slice()).ok()
     }
 
+    /// `decode`, but only from a message of the expected type: protobuf
+    /// decodes almost any payload as almost any message.
+    fn decode_as<T: Message + Default>(&self, id: u64, message_type: u32) -> Option<T> {
+        let message = self.by_id.get(&id).filter(|m| m.message_type == message_type)?;
+        T::decode(message.payload.as_slice()).ok()
+    }
+
     /// Fragments for one build frame, in the slide's own z-order:
     /// `node.drawable_refs` is the authoritative back-to-front ordering, and
     /// `visible` (a `HashSet`, so unordered) only says which of them this
@@ -242,11 +255,7 @@ impl<'a> Renderer<'a> {
                     self.render_drawable(child.identifier, depth + 1, out)?;
                 }
             }
-            // No `TST` .proto is vendored, so a table's contents cannot be
-            // decoded at all — unsupported element type, not a build failure.
-            message_type::TABLE_INFO => out.push(Err(ConversionWarning(format!(
-                "drawable {id} is a TST.TableInfoArchive; no TST schema is vendored, so tables are skipped"
-            )))),
+            message_type::TABLE_INFO => self.render_table(id, out)?,
             other => out.push(Err(ConversionWarning(format!(
                 "drawable {id} has unhandled message_type {other}"
             )))),
@@ -309,32 +318,52 @@ impl<'a> Renderer<'a> {
             return None;
         }
 
-        let (x, y, _, _) = geometry_box(shape.super_.geometry.as_ref());
+        let (x, y, width, height) = geometry_box(shape.super_.geometry.as_ref());
         let runs = split_into_runs(
             &text,
             storage.table_para_style.as_ref(),
             storage.table_char_style.as_ref(),
         );
-        Some(render_text_block(&runs, |run| self.run_style(run), x, y))
+        let area = TextBox { x, y, width, height, valign: Align::Start };
+        Some(render_text_block(&runs, |run| self.run_style(run), &area))
     }
 
     /// A run's character style is its paragraph style's character
     /// properties, overridden by its own character style's — each resolved
-    /// through its inheritance chain first.
-    fn run_style(&self, run: &StyledRun) -> Option<schema::tswp::CharacterStylePropertiesArchive> {
-        let paragraph = run.para_ref.and_then(|id| {
-            self.inherited(id, |m| {
-                let s = schema::tswp::ParagraphStyleArchive::decode(m.payload.as_slice()).ok()?;
-                Some((s.super_.parent.map(|r| r.identifier), s.char_properties))
-            })
-        });
+    /// through its inheritance chain first. Alignment is the paragraph's.
+    fn run_style(&self, run: &StyledRun) -> RunStyle {
+        let paragraph = run.para_ref.and_then(|id| self.paragraph_style(id));
         let character = run.char_ref.and_then(|id| {
             self.inherited(id, |m| {
                 let s = schema::tswp::CharacterStyleArchive::decode(m.payload.as_slice()).ok()?;
                 Some((s.super_.parent.map(|r| r.identifier), s.char_properties))
             })
         });
-        merged([paragraph, character])
+        RunStyle {
+            align: Align::from_paragraph(paragraph.as_ref().and_then(|p| p.1.as_ref()?.alignment)),
+            chars: merged([paragraph.and_then(|p| p.0), character]),
+        }
+    }
+
+    /// A paragraph style's character and paragraph properties, each
+    /// resolved through the style's inheritance chain.
+    fn paragraph_style(
+        &self,
+        id: u64,
+    ) -> Option<(
+        Option<schema::tswp::CharacterStylePropertiesArchive>,
+        Option<schema::tswp::ParagraphStylePropertiesArchive>,
+    )> {
+        let decode = |m: &RawMessage| schema::tswp::ParagraphStyleArchive::decode(m.payload.as_slice()).ok();
+        let chars = self.inherited(id, |m| {
+            let s = decode(m)?;
+            Some((s.super_.parent.map(|r| r.identifier), s.char_properties))
+        });
+        let para = self.inherited(id, |m| {
+            let s = decode(m)?;
+            Some((s.super_.parent.map(|r| r.identifier), s.para_properties))
+        });
+        (chars.is_some() || para.is_some()).then_some((chars, para))
     }
 
     /// Keynote styles inherit: whatever a style leaves unset comes from its
@@ -455,6 +484,176 @@ impl<'a> Renderer<'a> {
 
         let (x, y, w, h) = geometry_box(image.super_.geometry.as_ref());
         Ok(render_image(&bytes, &mime, x, y, w, h))
+    }
+
+    /// A table as one fill rectangle and one text block per cell. Cell
+    /// values this renderer cannot show are skipped with a warning; a model
+    /// that does not decode is a failed conversion.
+    fn render_table(
+        &self,
+        id: u64,
+        out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
+    ) -> Result<(), PipelineError> {
+        let failed = |what: String| PipelineError::KeynoteRenderFailed(format!("table {id}: {what}"));
+        let info = self
+            .decode_as::<schema::tst::TableInfoArchive>(id, message_type::TABLE_INFO)
+            .ok_or_else(|| failed("not a decodable TST.TableInfoArchive".into()))?;
+        let model = self
+            .decode_as::<schema::tst::TableModelArchive>(info.table_model.identifier, message_type::TABLE_MODEL)
+            .ok_or_else(|| failed("model is not a decodable TST.TableModelArchive".into()))?;
+        let store = &model.data_store;
+
+        let (table_x, table_y, _, _) = geometry_box(info.super_.geometry.as_ref());
+        let row_sizes = self.header_sizes(
+            store.row_headers.buckets.iter().map(|r| r.identifier),
+            model.number_of_rows,
+            model.default_row_height as f32,
+        );
+        let column_sizes = self.header_sizes(
+            [store.column_headers.identifier],
+            model.number_of_columns,
+            model.default_column_width as f32,
+        );
+        let offsets = |sizes: &[f32], origin: f32| {
+            sizes.iter().scan(origin, |at, size| Some(std::mem::replace(at, *at + size))).collect::<Vec<_>>()
+        };
+        let (row_tops, column_lefts) = (offsets(&row_sizes, table_y), offsets(&column_sizes, table_x));
+
+        let strings = self.data_list(store.string_table.identifier);
+        let styles = self.data_list(store.style_table.identifier);
+        let banded_fill = self
+            .inherited(model.table_style.identifier, |m| {
+                (m.message_type == message_type::TABLE_STYLE).then_some(())?;
+                let s = schema::tst::TableStyleArchive::decode(m.payload.as_slice()).ok()?;
+                Some((s.super_.parent.map(|r| r.identifier), s.table_properties))
+            })
+            .filter(|p| p.banded_rows == Some(true))
+            .and_then(|p| p.banded_fill);
+
+        let mut cells: HashMap<(usize, usize), tables::Cell> = HashMap::new();
+        for tile_ref in &store.tiles.tiles {
+            let tile = self
+                .decode_as::<schema::tst::Tile>(tile_ref.tile.identifier, message_type::TILE)
+                .ok_or_else(|| failed(format!("tile {} is not a decodable TST.Tile", tile_ref.tile.identifier)))?;
+            for row in &tile.row_infos {
+                let (Some(buffer), Some(row_offsets)) = (&row.cell_storage_buffer_v5, &row.cell_offsets_v5) else {
+                    out.push(Err(ConversionWarning(format!(
+                        "table {id} stores cells in a pre-Keynote-14 format; the table is skipped"
+                    ))));
+                    return Ok(());
+                };
+                // shortcut: rows by tile id x 256 instead of DataStore.rowTileTree;
+                // only a table of more than 256 rows spans tiles.
+                let row_index = tile_ref.tileid as usize * 256 + row.tile_row_index as usize;
+                for (column, cell) in tables::row_cells(row_offsets, buffer) {
+                    cells.insert((row_index, column), cell);
+                }
+            }
+        }
+
+        let header_rows = model.number_of_header_rows.unwrap_or(0) as usize;
+        let header_columns = model.number_of_header_columns.unwrap_or(0) as usize;
+        let footer_start = (model.number_of_rows as usize).saturating_sub(model.number_of_footer_rows.unwrap_or(0) as usize);
+        for (row, (&top, &height)) in row_tops.iter().zip(&row_sizes).enumerate() {
+            for (column, (&left, &width)) in column_lefts.iter().zip(&column_sizes).enumerate() {
+                let (zone_cell, zone_text) = if row < header_rows {
+                    (&model.header_row_style, &model.header_row_text_style)
+                } else if column < header_columns {
+                    (&model.header_column_style, &model.header_column_text_style)
+                } else if row >= footer_start {
+                    (&model.footer_row_style, &model.footer_row_text_style)
+                } else {
+                    (&model.body_cell_style, &model.body_text_style)
+                };
+                let body = row >= header_rows && column >= header_columns && row < footer_start;
+                let cell = cells.get(&(row, column));
+                let own = |key: Option<u32>| key.and_then(|k| styles.get(&k)).and_then(|e| e.reference.as_ref());
+
+                let mut cell_props = merged([
+                    self.cell_style(zone_cell.identifier),
+                    own(cell.and_then(|c| c.cell_style)).and_then(|r| self.cell_style(r.identifier)),
+                ])
+                .unwrap_or_default();
+                if body && (row - header_rows) % 2 == 1 {
+                    if let Some(fill) = &banded_fill {
+                        cell_props.cell_fill = Some(fill.clone());
+                    }
+                }
+                let area = schema::tsd::GeometryArchive {
+                    position: Some(schema::tsp::Point { x: left, y: top }),
+                    size: Some(schema::tsp::Size { width, height }),
+                    ..Default::default()
+                };
+                out.push(Ok(render_shape(&area, cell_props.cell_fill.as_ref(), None)));
+
+                let text = match cell.map(|c| &c.value) {
+                    Some(tables::CellValue::Text(key)) => {
+                        strings.get(key).and_then(|e| e.string.clone()).unwrap_or_default()
+                    }
+                    Some(tables::CellValue::Number(value)) => tables::format_number(*value),
+                    Some(tables::CellValue::Unsupported(kind)) => {
+                        out.push(Err(ConversionWarning(format!(
+                            "table {id} cell ({row}, {column}) has value type {kind}, which is not rendered"
+                        ))));
+                        continue;
+                    }
+                    Some(tables::CellValue::Empty) | None => continue,
+                };
+                let text_style = own(cell.and_then(|c| c.text_style)).unwrap_or(zone_text).identifier;
+                let padding = cell_props.padding.unwrap_or_default();
+                let (pad_left, pad_top) = (padding.left.unwrap_or(0.0), padding.top.unwrap_or(0.0));
+                let text_area = TextBox {
+                    x: left + pad_left,
+                    y: top + pad_top,
+                    width: width - pad_left - padding.right.unwrap_or(0.0),
+                    height: height - pad_top - padding.bottom.unwrap_or(0.0),
+                    valign: match cell_props.vertical_alignment {
+                        Some(1) => Align::Middle,
+                        Some(2) => Align::End,
+                        _ => Align::Start,
+                    },
+                };
+                let runs = split_into_runs(&text, None, None);
+                out.push(Ok(render_text_block(
+                    &runs,
+                    |_| self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None }),
+                    &text_area,
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Row heights or column widths: each bucket's recorded sizes, the
+    /// table default for any index without one.
+    fn header_sizes(&self, buckets: impl IntoIterator<Item = u64>, count: u32, default: f32) -> Vec<f32> {
+        let mut sizes = vec![default; count as usize];
+        for bucket in buckets {
+            let Some(bucket) = self.decode_as::<schema::tst::HeaderStorageBucket>(bucket, message_type::HEADER_STORAGE_BUCKET)
+            else {
+                continue;
+            };
+            for header in bucket.headers {
+                if let Some(size) = sizes.get_mut(header.index as usize).filter(|_| header.size > 0.0) {
+                    *size = header.size;
+                }
+            }
+        }
+        sizes
+    }
+
+    fn data_list(&self, id: u64) -> HashMap<u32, schema::tst::table_data_list::ListEntry> {
+        self.decode_as::<schema::tst::TableDataList>(id, message_type::TABLE_DATA_LIST)
+            .map(|list| list.entries.into_iter().map(|e| (e.key, e)).collect())
+            .unwrap_or_default()
+    }
+
+    fn cell_style(&self, id: u64) -> Option<schema::tst::CellStylePropertiesArchive> {
+        self.inherited(id, |m| {
+            (m.message_type == message_type::CELL_STYLE).then_some(())?;
+            let s = schema::tst::CellStyleArchive::decode(m.payload.as_slice()).ok()?;
+            Some((s.super_.parent.map(|r| r.identifier), s.cell_properties))
+        })
     }
 
     /// The spec's "double rasterization": the chart is drawn to a PNG by

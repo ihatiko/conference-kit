@@ -101,47 +101,101 @@ pub fn split_into_runs<'a>(
         .collect()
 }
 
-/// Lays runs out as lines starting at the box's top-left: a new line at each
-/// paragraph break (`\n`) or line break (U+2028), each line as tall as its
-/// largest font. `resolve` gives a run its effective character style.
-/// shortcut: no word wrapping, alignment or vertical centering — upgrade when
-/// a real deck shows text overflowing its box.
-pub fn render_text_block(
-    runs: &[StyledRun],
-    resolve: impl Fn(&StyledRun) -> Option<schema::tswp::CharacterStylePropertiesArchive>,
-    x: f32,
-    top: f32,
-) -> SvgFragment {
-    let mut lines: Vec<Vec<(&str, Option<schema::tswp::CharacterStylePropertiesArchive>)>> = vec![Vec::new()];
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Align {
+    #[default]
+    Start,
+    Middle,
+    End,
+}
+
+impl Align {
+    /// iWork's paragraph alignment, AppKit's numbering: 0 left, 1 right,
+    /// 2 center; justified (3) and natural (4) start at the left edge.
+    pub fn from_paragraph(alignment: Option<i32>) -> Self {
+        match alignment {
+            Some(1) => Align::End,
+            Some(2) => Align::Middle,
+            _ => Align::Start,
+        }
+    }
+}
+
+/// Where a text block goes: its box, and how lines sit inside it.
+pub struct TextBox {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub valign: Align,
+}
+
+/// A run's resolved look: character style plus its paragraph's alignment.
+#[derive(Default)]
+pub struct RunStyle {
+    pub chars: Option<schema::tswp::CharacterStylePropertiesArchive>,
+    pub align: Align,
+}
+
+/// Lays runs out as lines inside `area`: a new line at each paragraph break
+/// (`\n`) or line break (U+2028), each line as tall as its largest font and
+/// aligned as its first run's paragraph says.
+/// shortcut: no word wrapping — upgrade when a real deck shows text
+/// overflowing its box.
+pub fn render_text_block(runs: &[StyledRun], resolve: impl Fn(&StyledRun) -> RunStyle, area: &TextBox) -> SvgFragment {
+    struct Line<'a> {
+        align: Option<Align>,
+        pieces: Vec<(&'a str, Option<schema::tswp::CharacterStylePropertiesArchive>)>,
+    }
+    let mut lines = vec![Line { align: None, pieces: Vec::new() }];
     for run in runs {
         let style = resolve(run);
         for (i, piece) in run.text.split(['\n', '\u{2028}']).enumerate() {
             if i > 0 {
-                lines.push(Vec::new());
+                lines.push(Line { align: None, pieces: Vec::new() });
             }
+            let line = lines.last_mut().unwrap();
+            line.align.get_or_insert(style.align);
             if !piece.is_empty() {
-                lines.last_mut().unwrap().push((piece, style.clone()));
+                line.pieces.push((piece, style.chars.clone()));
             }
         }
     }
 
-    let mut body = String::new();
-    let mut line_top = top;
     let mut last_size = DEFAULT_FONT_SIZE;
-    for line in &lines {
-        let size = line
-            .iter()
-            .filter_map(|(_, s)| s.as_ref()?.font_size)
-            .fold(None, |max: Option<f32>, s| Some(max.map_or(s, |m| m.max(s))))
-            .unwrap_or(last_size);
+    let sizes: Vec<f32> = lines
+        .iter()
+        .map(|line| {
+            last_size = line
+                .pieces
+                .iter()
+                .filter_map(|(_, s)| s.as_ref()?.font_size)
+                .fold(None, |max: Option<f32>, s| Some(max.map_or(s, |m| m.max(s))))
+                .unwrap_or(last_size);
+            last_size
+        })
+        .collect();
+    let block_height: f32 = sizes.iter().map(|s| s * LINE_HEIGHT).sum();
+    let mut line_top = match area.valign {
+        Align::Start => area.y,
+        Align::Middle => area.y + (area.height - block_height) / 2.0,
+        Align::End => area.y + area.height - block_height,
+    };
+
+    let mut body = String::new();
+    for (line, size) in lines.iter().zip(sizes) {
         let baseline = line_top + size * ASCENT;
-        for (i, (piece, style)) in line.iter().enumerate() {
-            let position = if i == 0 { format!(r#" x="{x}" y="{baseline}""#) } else { String::new() };
+        let (x, anchor) = match line.align.unwrap_or_default() {
+            Align::Start => (area.x, ""),
+            Align::Middle => (area.x + area.width / 2.0, r#" text-anchor="middle""#),
+            Align::End => (area.x + area.width, r#" text-anchor="end""#),
+        };
+        for (i, (piece, style)) in line.pieces.iter().enumerate() {
+            let position = if i == 0 { format!(r#" x="{x}" y="{baseline}"{anchor}"#) } else { String::new() };
             let attrs = style_attrs(style.as_ref());
             body.push_str(&format!("<tspan{position}{attrs}>{}</tspan>", escape_xml(piece)));
         }
         line_top += size * LINE_HEIGHT;
-        last_size = size;
     }
     SvgFragment(format!(r#"<text xml:space="preserve">{body}</text>"#))
 }
@@ -160,6 +214,10 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    fn top_left(x: f32, y: f32) -> TextBox {
+        TextBox { x, y, width: 0.0, height: 0.0, valign: Align::Start }
     }
 
     fn sized(size: f32) -> schema::tswp::CharacterStylePropertiesArchive {
@@ -211,7 +269,11 @@ mod tests {
     #[test]
     fn render_text_block_breaks_lines_and_spaces_them_by_font_size() {
         let runs = split_into_runs("Заголовок\nтекст", Some(&table(&[(0, 1), (10, 2)])), None);
-        let fragment = render_text_block(&runs, |r| Some(sized(if r.para_ref == Some(1) { 40.0 } else { 20.0 })), 10.0, 0.0);
+        let fragment = render_text_block(
+            &runs,
+            |r| RunStyle { chars: Some(sized(if r.para_ref == Some(1) { 40.0 } else { 20.0 })), ..Default::default() },
+            &top_left(10.0, 0.0),
+        );
 
         assert!(fragment.0.contains(r#"<tspan x="10" y="36" font-size="40">Заголовок</tspan>"#), "{}", fragment.0);
         // second line starts one 40pt line (48) down, baseline at 48 + 20 * 0.9
@@ -226,10 +288,9 @@ mod tests {
             |r| {
                 let mut style = sized(10.0);
                 style.bold = Some(r.char_ref == Some(2));
-                Some(style)
+                RunStyle { chars: Some(style), ..Default::default() }
             },
-            0.0,
-            0.0,
+            &top_left(0.0, 0.0),
         );
 
         assert!(fragment.0.contains(r#"<tspan x="0" y="9" font-size="10">обычный </tspan>"#), "{}", fragment.0);
@@ -250,6 +311,29 @@ mod tests {
     fn render_text_block_escapes_xml_special_characters() {
         let runs = split_into_runs("A & B < C", None, None);
 
-        assert!(render_text_block(&runs, |_| None, 0.0, 0.0).0.contains("A &amp; B &lt; C"));
+        assert!(render_text_block(&runs, |_| RunStyle::default(), &top_left(0.0, 0.0)).0.contains("A &amp; B &lt; C"));
+    }
+
+    #[test]
+    fn render_text_block_centers_a_line_both_ways_in_its_box() {
+        let runs = split_into_runs("Имя", None, None);
+        let area = TextBox { x: 0.0, y: 0.0, width: 100.0, height: 50.0, valign: Align::Middle };
+
+        let fragment = render_text_block(
+            &runs,
+            |_| RunStyle { chars: Some(sized(10.0)), align: Align::Middle },
+            &area,
+        );
+
+        // one 12pt-tall line centred in 50: top 19, baseline 19 + 9
+        assert!(fragment.0.contains(r#"x="50" y="28" text-anchor="middle""#), "{}", fragment.0);
+    }
+
+    #[test]
+    fn align_maps_appkit_paragraph_alignment() {
+        assert_eq!(Align::from_paragraph(Some(1)), Align::End);
+        assert_eq!(Align::from_paragraph(Some(2)), Align::Middle);
+        assert_eq!(Align::from_paragraph(Some(4)), Align::Start);
+        assert_eq!(Align::from_paragraph(None), Align::Start);
     }
 }

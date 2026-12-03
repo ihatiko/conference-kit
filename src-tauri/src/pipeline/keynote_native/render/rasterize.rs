@@ -22,21 +22,37 @@ fn system_fontdb() -> Arc<usvg::fontdb::Database> {
 /// A degenerate SVG (`width="0"`) would otherwise scale by infinity or NaN
 /// and paint nothing recognizable; 1:1 at least renders whatever is there.
 /// Keynote names fonts by PostScript name ("HelveticaNeue-Bold"), which
-/// fontdb's family query never matches: try that first, then the default.
+/// fontdb's family query never matches. Such a name is swapped for its
+/// face's family and queried again, so `font-weight`/`font-style` still pick
+/// the face; everything else goes to usvg's default selector.
 fn select_font(
     font: &usvg::Font,
     fontdb: &mut Arc<usvg::fontdb::Database>,
 ) -> Option<usvg::fontdb::ID> {
-    font.families()
-        .iter()
-        .find_map(|family| match family {
-            usvg::FontFamily::Named(name) => fontdb
-                .faces()
-                .find(|face| face.post_script_name == *name)
-                .map(|face| face.id),
-            _ => None,
-        })
-        .or_else(|| (usvg::FontResolver::default_font_selector())(font, fontdb))
+    use usvg::fontdb::{Family, Query, Stretch, Style, Weight};
+
+    let family = font.families().iter().find_map(|family| match family {
+        usvg::FontFamily::Named(name) => fontdb
+            .faces()
+            .find(|face| face.post_script_name == *name)
+            .and_then(|face| face.families.first())
+            .map(|(family, _)| family.clone()),
+        _ => None,
+    });
+    let Some(family) = family else {
+        return (usvg::FontResolver::default_font_selector())(font, fontdb);
+    };
+    let style = match font.style() {
+        usvg::FontStyle::Normal => Style::Normal,
+        usvg::FontStyle::Italic => Style::Italic,
+        usvg::FontStyle::Oblique => Style::Oblique,
+    };
+    fontdb.query(&Query {
+        families: &[Family::Name(&family)],
+        weight: Weight(font.weight()),
+        stretch: Stretch::Normal,
+        style,
+    })
 }
 
 fn safe_scale(target_px: f32, document_units: f32) -> f32 {

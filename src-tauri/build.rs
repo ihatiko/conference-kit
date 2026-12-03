@@ -14,6 +14,8 @@ fn main() {
         .compile_protos(&protos, &[schema_dir])
         .expect("failed to compile vendored iWork .proto schemas");
 
+    // The directory too, so an added .proto regenerates the bindings.
+    println!("cargo:rerun-if-changed={schema_dir}");
     for proto in &protos {
         println!("cargo:rerun-if-changed={}", proto.display());
     }
