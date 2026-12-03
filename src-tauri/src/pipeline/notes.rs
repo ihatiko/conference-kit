@@ -193,46 +193,47 @@ mod tests {
     /// Builds a minimal two-slide pptx with notes only on slide 2, using just
     /// enough OOXML structure for `extract_notes` to find the relationship
     /// chain: presentation.xml -> slideN.xml -> _rels -> notesSlideN.xml.
-    fn write_test_pptx(path: &Path) {
-        let file = std::fs::File::create(path).unwrap();
+    fn write_test_pptx(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let file = std::fs::File::create(path)?;
         let mut zip = zip::ZipWriter::new(file);
         let opts: FileOptions<()> = FileOptions::default();
 
-        zip.start_file("ppt/presentation.xml", opts).unwrap();
+        zip.start_file("ppt/presentation.xml", opts)?;
         zip.write_all(br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
             <p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst>
-        </p:presentation>"#).unwrap();
+        </p:presentation>"#)?;
 
-        zip.start_file("ppt/_rels/presentation.xml.rels", opts).unwrap();
+        zip.start_file("ppt/_rels/presentation.xml.rels", opts)?;
         zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
             <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
-        </Relationships>"#).unwrap();
+        </Relationships>"#)?;
 
-        zip.start_file("ppt/slides/slide1.xml", opts).unwrap();
-        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>").unwrap();
+        zip.start_file("ppt/slides/slide1.xml", opts)?;
+        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>")?;
 
-        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts).unwrap();
-        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#).unwrap();
+        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts)?;
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#)?;
 
-        zip.start_file("ppt/slides/slide2.xml", opts).unwrap();
-        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>").unwrap();
+        zip.start_file("ppt/slides/slide2.xml", opts)?;
+        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>")?;
 
-        zip.start_file("ppt/slides/_rels/slide2.xml.rels", opts).unwrap();
+        zip.start_file("ppt/slides/_rels/slide2.xml.rels", opts)?;
         zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide2.xml"/>
-        </Relationships>"#).unwrap();
+        </Relationships>"#)?;
 
-        zip.start_file("ppt/notesSlides/notesSlide2.xml", opts).unwrap();
+        zip.start_file("ppt/notesSlides/notesSlide2.xml", opts)?;
         zip.write_all(br#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
             <p:cSld><p:spTree>
                 <p:sp><p:nvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:txBody>
                     <a:p><a:r><a:t>Remember to mention the </a:t></a:r><a:r><a:t>benchmark numbers.</a:t></a:r></a:p>
                 </p:txBody></p:sp>
             </p:spTree></p:cSld>
-        </p:notes>"#).unwrap();
+        </p:notes>"#)?;
 
-        zip.finish().unwrap();
+        zip.finish()?;
+        Ok(())
     }
 
     /// Builds a one-slide pptx whose notes page has an *empty* body
@@ -241,30 +242,30 @@ mod tests {
     /// field caches its rendered value as plain `<a:t>` text (here "1"),
     /// which a naive "grab every <a:t> in the file" extractor would
     /// mistake for a real note.
-    fn write_test_pptx_with_only_slide_number_placeholder(path: &Path) {
-        let file = std::fs::File::create(path).unwrap();
+    fn write_test_pptx_with_only_slide_number_placeholder(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let file = std::fs::File::create(path)?;
         let mut zip = zip::ZipWriter::new(file);
         let opts: FileOptions<()> = FileOptions::default();
 
-        zip.start_file("ppt/presentation.xml", opts).unwrap();
+        zip.start_file("ppt/presentation.xml", opts)?;
         zip.write_all(br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
             <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
-        </p:presentation>"#).unwrap();
+        </p:presentation>"#)?;
 
-        zip.start_file("ppt/_rels/presentation.xml.rels", opts).unwrap();
+        zip.start_file("ppt/_rels/presentation.xml.rels", opts)?;
         zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
-        </Relationships>"#).unwrap();
+        </Relationships>"#)?;
 
-        zip.start_file("ppt/slides/slide1.xml", opts).unwrap();
-        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>").unwrap();
+        zip.start_file("ppt/slides/slide1.xml", opts)?;
+        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>")?;
 
-        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts).unwrap();
+        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts)?;
         zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
-        </Relationships>"#).unwrap();
+        </Relationships>"#)?;
 
-        zip.start_file("ppt/notesSlides/notesSlide1.xml", opts).unwrap();
+        zip.start_file("ppt/notesSlides/notesSlide1.xml", opts)?;
         zip.write_all(br#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
             <p:cSld><p:spTree>
                 <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>
@@ -275,19 +276,20 @@ mod tests {
                     <a:p><a:fld id="{62FBD427-8304-4799-BB2C-EC4262ACC8B7}" type="slidenum"><a:t>1</a:t></a:fld></a:p>
                 </p:txBody></p:sp>
             </p:spTree></p:cSld>
-        </p:notes>"#).unwrap();
+        </p:notes>"#)?;
 
-        zip.finish().unwrap();
+        zip.finish()?;
+        Ok(())
     }
 
     #[test]
-    fn extracts_notes_only_for_slides_that_have_them() {
+    fn test_extract_notes_returns_notes_only_for_slides_that_have_them() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("presenter-kit-notes-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let path = dir.join("test.pptx");
-        write_test_pptx(&path);
+        write_test_pptx(&path)?;
 
-        let notes = extract_notes(&path).expect("extract_notes should succeed");
+        let notes = extract_notes(&path)?;
 
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0], None);
@@ -297,19 +299,21 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn ignores_the_slide_number_placeholders_cached_field_text() {
+    fn test_extract_notes_ignores_the_slide_number_placeholders_cached_field_text() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("presenter-kit-notes-slidenum-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let path = dir.join("test.pptx");
-        write_test_pptx_with_only_slide_number_placeholder(&path);
+        write_test_pptx_with_only_slide_number_placeholder(&path)?;
 
-        let notes = extract_notes(&path).expect("extract_notes should succeed");
+        let notes = extract_notes(&path)?;
 
         assert_eq!(notes, vec![None], "slide-number placeholder text must not count as notes");
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 }

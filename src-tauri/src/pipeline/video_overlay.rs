@@ -272,29 +272,29 @@ mod tests {
     /// 5143500 EMU (standard 16:9 slide), and `get_info`-equivalent px
     /// canvas size used for the EMU->px scale is fixed at 960x540 for this
     /// test (px_per_emu = 960 / 9144000).
-    fn write_test_pptx(path: &Path) {
-        let file = std::fs::File::create(path).unwrap();
+    fn write_test_pptx(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let file = std::fs::File::create(path)?;
         let mut zip = zip::ZipWriter::new(file);
         let opts: FileOptions<()> = FileOptions::default();
 
-        zip.start_file("ppt/presentation.xml", opts).unwrap();
+        zip.start_file("ppt/presentation.xml", opts)?;
         zip.write_all(br#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
             <p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst>
             <p:sldSz cx="9144000" cy="5143500"/>
-        </p:presentation>"#).unwrap();
+        </p:presentation>"#)?;
 
-        zip.start_file("ppt/_rels/presentation.xml.rels", opts).unwrap();
+        zip.start_file("ppt/_rels/presentation.xml.rels", opts)?;
         zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
             <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
-        </Relationships>"#).unwrap();
+        </Relationships>"#)?;
 
-        zip.start_file("ppt/slides/slide1.xml", opts).unwrap();
-        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>").unwrap();
-        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts).unwrap();
-        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#).unwrap();
+        zip.start_file("ppt/slides/slide1.xml", opts)?;
+        zip.write_all(b"<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>")?;
+        zip.start_file("ppt/slides/_rels/slide1.xml.rels", opts)?;
+        zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#)?;
 
-        zip.start_file("ppt/slides/slide2.xml", opts).unwrap();
+        zip.start_file("ppt/slides/slide2.xml", opts)?;
         zip.write_all(br#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
             <p:cSld><p:spTree>
                 <p:pic>
@@ -302,40 +302,41 @@ mod tests {
                     <p:spPr><a:xfrm><a:off x="914400" y="457200"/><a:ext cx="3657600" cy="2057400"/></a:xfrm></p:spPr>
                 </p:pic>
             </p:spTree></p:cSld>
-        </p:sld>"#).unwrap();
+        </p:sld>"#)?;
 
-        zip.start_file("ppt/slides/_rels/slide2.xml.rels", opts).unwrap();
+        zip.start_file("ppt/slides/_rels/slide2.xml.rels", opts)?;
         zip.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
             <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/video" Target="../media/media1.mp4"/>
-        </Relationships>"#).unwrap();
+        </Relationships>"#)?;
 
-        zip.start_file("ppt/media/media1.mp4", opts).unwrap();
-        zip.write_all(b"fake-mp4-bytes-for-test").unwrap();
+        zip.start_file("ppt/media/media1.mp4", opts)?;
+        zip.write_all(b"fake-mp4-bytes-for-test")?;
 
-        zip.finish().unwrap();
+        zip.finish()?;
+        Ok(())
     }
 
     #[test]
-    fn places_a_video_overlay_only_on_the_slide_that_has_one() {
+    fn test_extract_video_overlays_places_a_video_only_on_the_slide_that_has_one() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("presenter-kit-video-overlay-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let path = dir.join("test.pptx");
-        write_test_pptx(&path);
+        write_test_pptx(&path)?;
 
-        let overlays = extract_video_overlays(&path, 960.0, 540.0).expect("extract_video_overlays should succeed");
+        let overlays = extract_video_overlays(&path, 960.0, 540.0)?;
 
         assert_eq!(overlays.len(), 2);
-        assert!(overlays[0].is_empty(), "slide 1 has no media, expected no overlays");
+        assert!(overlays[0].is_empty(), "slide 1 has no media, expected no overlays, got {}", overlays[0].len());
         assert_eq!(overlays[1].len(), 1, "slide 2 has exactly one video shape");
 
         let overlay = &overlays[1];
         match &overlay[0].content {
             OverlayContent::Video { mime, base64_data } => {
                 assert_eq!(mime, "video/mp4");
-                let decoded = STANDARD.decode(base64_data).unwrap();
+                let decoded = STANDARD.decode(base64_data)?;
                 assert_eq!(decoded, b"fake-mp4-bytes-for-test");
             }
-            OverlayContent::Chart { .. } => panic!("expected a Video overlay, got Chart"),
+            OverlayContent::Chart { .. } => return Err("expected a Video overlay, got Chart".into()),
         }
 
         // EMU (914400, 457200) at scale 960/9144000 px-per-emu -> (96.0, 48.0);
@@ -346,5 +347,6 @@ mod tests {
         assert!((overlay[0].height_px - 216.0).abs() < 0.01, "height_px was {}", overlay[0].height_px);
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 }

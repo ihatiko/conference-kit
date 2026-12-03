@@ -116,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strip_global_style_leaks_removes_the_star_and_body_reset_rules() {
+    fn test_strip_global_style_leaks_removes_the_star_and_body_reset_rules() -> Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<style>\n",
             "* { margin: 0; padding: 0; box-sizing: border-box; }\n",
@@ -130,10 +130,11 @@ mod tests {
         assert!(!stripped.contains("background: #f0f0f0"), "the leaking body background rule must be gone");
         assert!(!stripped.contains("box-sizing: border-box"), "the leaking universal reset rule must be gone");
         assert!(stripped.contains(".pptx-container { display: flex; }"), "unrelated rules must survive untouched");
+        Ok(())
     }
 
     #[test]
-    fn strip_global_style_leaks_does_not_touch_text_body_rules() {
+    fn test_strip_global_style_leaks_does_not_touch_text_body_rules() -> Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<style>\n",
             ".text-body {\n",
@@ -146,13 +147,15 @@ mod tests {
             strip_global_style_leaks(html), html,
             ".text-body must never be mistaken for the bare `body` selector"
         );
+        Ok(())
     }
 
     #[test]
-    fn strip_global_style_leaks_is_a_no_op_when_absent() {
+    fn test_strip_global_style_leaks_is_a_no_op_when_absent() -> Result<(), Box<dyn std::error::Error>> {
         let html = "<style>.foo { color: red; }</style>";
 
         assert_eq!(strip_global_style_leaks(html), html);
+        Ok(())
     }
 
     fn fixture_path() -> std::path::PathBuf {
@@ -160,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn strip_diagnostics_script_removes_it_and_nothing_else() {
+    fn test_strip_diagnostics_script_removes_it_and_nothing_else() -> Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<div>before</div>",
             "<script type=\"application/json\" id=\"pptx2html-diagnostics\">",
@@ -172,18 +175,20 @@ mod tests {
         let stripped = strip_diagnostics_script(html);
 
         assert_eq!(stripped, "<div>before</div><div>after</div>");
+        Ok(())
     }
 
     #[test]
-    fn strip_diagnostics_script_is_a_no_op_when_absent() {
+    fn test_strip_diagnostics_script_is_a_no_op_when_absent() -> Result<(), Box<dyn std::error::Error>> {
         let html = "<div>no diagnostics here</div>";
 
         assert_eq!(strip_diagnostics_script(html), html);
+        Ok(())
     }
 
     #[test]
-    fn renders_one_slide_per_pptx_slide_with_non_empty_html() {
-        let slides = render_pptx(&fixture_path()).expect("render_pptx should succeed");
+    fn test_render_pptx_renders_one_slide_per_pptx_slide_with_non_empty_html() -> Result<(), Box<dyn std::error::Error>> {
+        let slides = render_pptx(&fixture_path())?;
 
         assert!(!slides.is_empty(), "expected at least one slide from sample.pptx");
         for slide in &slides {
@@ -200,10 +205,11 @@ mod tests {
                     );
                 }
                 SlideContent::Image { .. } | SlideContent::ImageFrames { .. } | SlideContent::Web { .. } => {
-                    panic!("pptx slides must render as Html, not as images")
+                    return Err("pptx slides must render as Html, not as images".into())
                 }
             }
             assert!(!slide.is_probably_notes_export, "pptx slides are never flagged as notes-export");
         }
+        Ok(())
     }
 }

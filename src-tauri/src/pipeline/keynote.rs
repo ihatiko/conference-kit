@@ -82,27 +82,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_true_for_a_path_that_exists() {
+    fn test_is_app_installed_at_reports_true_for_a_path_that_exists() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("presenter-kit-keynote-check-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
 
-        assert!(is_app_installed_at(&dir));
+        assert!(is_app_installed_at(&dir), "{} exists", dir.display());
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn reports_false_for_a_path_that_does_not_exist() {
+    fn test_is_app_installed_at_reports_false_for_a_path_that_does_not_exist() -> Result<(), Box<dyn std::error::Error>> {
         let missing = std::env::temp_dir().join("presenter-kit-definitely-does-not-exist-12345");
-        assert!(!is_app_installed_at(&missing));
+        assert!(!is_app_installed_at(&missing), "{} does not exist", missing.display());
+        Ok(())
     }
 
     #[test]
-    fn escapes_quotes_and_backslashes_for_applescript() {
+    fn test_escape_applescript_string_escapes_quotes_and_backslashes() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(
             escape_applescript_string(r#"/tmp/evil" as text) -- injected"#),
             r#"/tmp/evil\" as text) -- injected"#
         );
         assert_eq!(escape_applescript_string(r"C:\path"), r"C:\\path");
+        Ok(())
     }
 }

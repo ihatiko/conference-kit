@@ -245,7 +245,7 @@ mod tests {
     use image::ImageDecoder;
 
     #[test]
-    fn render_chart_png_produces_a_decodable_png_for_a_bar_chart() {
+    fn test_render_chart_png_produces_a_decodable_png_for_a_bar_chart() -> Result<(), Box<dyn std::error::Error>> {
         let spec = ChartSpec {
             kind: ChartKind::Bar,
             categories: vec!["Q1".into(), "Q2".into()],
@@ -253,14 +253,15 @@ mod tests {
             style: ChartStyle::default(),
         };
 
-        let png_bytes = render_chart_png(&spec, 400, 300).expect("bar chart should render");
+        let png_bytes = render_chart_png(&spec, 400, 300)?;
 
-        let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png_bytes)).unwrap();
+        let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png_bytes))?;
         assert_eq!(decoder.dimensions(), (400, 300));
+        Ok(())
     }
 
     #[test]
-    fn render_chart_png_produces_a_decodable_png_for_every_chart_kind() {
+    fn test_render_chart_png_produces_a_decodable_png_for_every_chart_kind() -> Result<(), Box<dyn std::error::Error>> {
         for kind in [ChartKind::Bar, ChartKind::Line, ChartKind::Pie, ChartKind::Scatter, ChartKind::Area] {
             let spec = ChartSpec {
                 kind,
@@ -268,12 +269,13 @@ mod tests {
                 series: vec![("s1".into(), vec![1.0, 2.0])],
                 style: ChartStyle::default(),
             };
-            assert!(render_chart_png(&spec, 100, 100).is_ok());
+            render_chart_png(&spec, 100, 100)?;
         }
+        Ok(())
     }
 
     #[test]
-    fn render_chart_png_honours_a_keynote_style() {
+    fn test_render_chart_png_honours_a_keynote_style() -> Result<(), Box<dyn std::error::Error>> {
         let spec = ChartSpec {
             kind: ChartKind::Bar,
             categories: vec!["A".into(), "B".into()],
@@ -287,12 +289,13 @@ mod tests {
             },
         };
 
-        let png = render_chart_png(&spec, 200, 140).expect("styled chart should render");
+        let png = render_chart_png(&spec, 200, 140)?;
 
-        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        let image = image::load_from_memory(&png)?.to_rgba8();
         // the taller bar fills the plot to its top inset, in the palette color
         let red = image.pixels().filter(|p| p.0[0] > 200 && p.0[1] < 60 && p.0[2] < 60).count();
-        assert!(red > 0, "the palette color must reach the bars");
+        assert!(red > 0, "the palette color must reach the bars, got {red} red pixels");
+        Ok(())
     }
 
     fn axis(min: Option<f64>, max: Option<f64>) -> ValueAxis {
@@ -302,7 +305,7 @@ mod tests {
     /// Each case is a two-bar column chart Keynote 14 exported to PDF, with
     /// the axis labels it printed.
     #[test]
-    fn keynote_value_range_matches_keynote_exports() {
+    fn test_keynote_value_range_matches_keynote_exports() -> Result<(), Box<dyn std::error::Error>> {
         let cases: &[([f64; 2], [f64; 3])] = &[
             ([37.0, 20.0], [0.0, 38.0, 9.5]),
             ([37.0, 0.0], [0.0, 40.0, 10.0]),
@@ -330,7 +333,8 @@ mod tests {
             ([-12.0, -45.0], [-50.0, 0.0, 12.5]),
         ];
         for (data, expected) in cases {
-            let (min, max, step) = keynote_value_range(data.iter().copied(), &axis(None, None)).unwrap();
+            let (min, max, step) = keynote_value_range(data.iter().copied(), &axis(None, None))
+                .ok_or_else(|| format!("{data:?}: no value range"))?;
             let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
             assert!(
                 close(min, expected[0]) && close(max, expected[1]) && close(step, expected[2]),
@@ -338,10 +342,11 @@ mod tests {
                 (min, max, step)
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn keynote_value_range_takes_user_bounds_and_steps() {
+    fn test_keynote_value_range_takes_user_bounds_and_steps() -> Result<(), Box<dyn std::error::Error>> {
         let values = || [37.0, 20.0].into_iter();
         assert_eq!(keynote_value_range(values(), &axis(Some(10.0), Some(50.0))), Some((10.0, 50.0, 10.0)));
         assert_eq!(keynote_value_range(values(), &axis(None, Some(60.0))), Some((0.0, 60.0, 15.0)));
@@ -351,5 +356,6 @@ mod tests {
         assert_eq!(keynote_value_range(values(), &five), Some((0.0, 38.0, 7.6)));
         assert_eq!(keynote_value_range([0.0, 0.0].into_iter(), &axis(None, None)), Some((0.0, 4.0, 1.0)));
         assert_eq!(keynote_value_range([f64::NAN].into_iter(), &axis(None, None)), None);
+        Ok(())
     }
 }

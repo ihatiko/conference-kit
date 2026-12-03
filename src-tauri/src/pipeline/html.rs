@@ -245,15 +245,15 @@ mod tests {
         format!("<html><head><meta property=\"slidev:version\" content=\"53.1.0\"><script>var a={slides}</script></head></html>")
     }
 
-    fn web(slide: &Slide) -> (u32, &str) {
+    fn web(slide: &Slide) -> Result<(u32, &str), Box<dyn std::error::Error>> {
         match &slide.content {
-            SlideContent::Web { page, title, .. } => (*page, title),
-            _ => panic!("an HTML deck slide must be Web content"),
+            SlideContent::Web { page, title, .. } => Ok((*page, title)),
+            _ => Err("an HTML deck slide must be Web content".into()),
         }
     }
 
     #[test]
-    fn reads_slides_titles_and_notes_in_page_order() {
+    fn test_slidev_slides_reads_titles_and_notes_in_page_order() -> Result<(), Box<dyn std::error::Error>> {
         let html = bundle(concat!(
             "x=Ft({slide:{content:``,frontmatterRaw:`title: not this\n`,note:``,title:`Второй {слайд}`,index:1,",
             "noteHTML:`<p>00:42–01:10 · Вступление</p>\n<p><span class=\"slidev-note-click-mark\" data-clicks=\"1\"></span> A &amp; B \\` tick</p>\n`,",
@@ -261,44 +261,49 @@ mod tests {
             "y=Ft({slide:{content:``,title:`Первый`,index:0,frontmatter:Q,id:0,no:1},__clicksContext:null})",
         ));
 
-        let slides = slidev_slides(&html).unwrap();
+        let slides = slidev_slides(&html)?;
 
-        assert_eq!(slides.iter().map(web).collect::<Vec<_>>(), [(1, "Первый"), (2, "Второй {слайд}")]);
+        assert_eq!(slides.iter().map(web).collect::<Result<Vec<_>, _>>()?, [(1, "Первый"), (2, "Второй {слайд}")]);
         assert_eq!(slides[0].notes, None);
         assert_eq!(slides[1].notes.as_deref(), Some("00:42–01:10 · Вступление\nA & B ` tick"));
+        Ok(())
     }
 
     #[test]
-    fn a_slide_without_a_title_is_named_by_its_number() {
+    fn test_slidev_slides_names_a_slide_without_a_title_by_its_number() -> Result<(), Box<dyn std::error::Error>> {
         let html = bundle("slide:{content:``,index:0,id:0,no:1}");
 
-        assert_eq!(web(&slidev_slides(&html).unwrap()[0]), (1, "Слайд 1"));
+        assert_eq!(web(&slidev_slides(&html)?[0])?, (1, "Слайд 1"));
+        Ok(())
     }
 
     #[test]
-    fn a_slidev_export_whose_slides_cannot_be_read_is_refused() {
-        assert!(matches!(slidev_slides(&bundle("nothing here")), Err(PipelineError::UnsupportedHtml(_))));
+    fn test_slidev_slides_refuses_an_export_whose_slides_cannot_be_read() -> Result<(), Box<dyn std::error::Error>> {
+        let result = slidev_slides(&bundle("nothing here"));
+        assert!(matches!(result, Err(PipelineError::UnsupportedHtml(_))), "got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn any_other_page_is_one_slide_stepped_by_keys_and_named_by_its_title() {
+    fn test_render_html_makes_any_other_page_one_slide_stepped_by_keys_and_named_by_its_title() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!("presenter-kit-html-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let titled = dir.join("talk.html");
-        std::fs::write(&titled, "<html><head><title> A &amp; B </title></head><body>hi</body></html>").unwrap();
+        std::fs::write(&titled, "<html><head><title> A &amp; B </title></head><body>hi</body></html>")?;
         let bundled = dir.join("Мой доклад.html");
-        std::fs::write(&bundled, "<html><head><title>Bundled Page</title></head></html>").unwrap();
+        std::fs::write(&bundled, "<html><head><title>Bundled Page</title></head></html>")?;
 
         for (path, expected) in [(&titled, "A & B"), (&bundled, "Мой доклад")] {
-            let (slides, _) = render_html(path).unwrap();
+            let (slides, _) = render_html(path)?;
             assert_eq!(slides.len(), 1);
             match &slides[0].content {
                 SlideContent::Web { page, title, driver, .. } => {
                     assert_eq!((*page, title.as_str(), *driver), (1, expected, WebDriver::Keys))
                 }
-                _ => panic!("a page must be Web content"),
+                _ => return Err("a page must be Web content".into()),
             }
         }
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 }

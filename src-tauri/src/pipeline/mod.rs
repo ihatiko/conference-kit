@@ -146,63 +146,88 @@ mod tests {
     use super::*;
 
     #[test]
-    fn detects_pdf() {
-        assert_eq!(detect_format(Path::new("talk.pdf")).unwrap(), Format::Pdf);
+    fn test_detect_format_recognizes_pdf() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(detect_format(Path::new("talk.pdf"))?, Format::Pdf);
+        Ok(())
     }
 
     #[test]
-    fn detects_pptx_and_pptm() {
-        assert_eq!(detect_format(Path::new("talk.pptx")).unwrap(), Format::Pptx);
-        assert_eq!(detect_format(Path::new("talk.pptm")).unwrap(), Format::Pptx);
+    fn test_detect_format_recognizes_pptx_and_pptm() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(detect_format(Path::new("talk.pptx"))?, Format::Pptx);
+        assert_eq!(detect_format(Path::new("talk.pptm"))?, Format::Pptx);
+        Ok(())
     }
 
     #[test]
-    fn in_parallel_keeps_the_items_order() {
+    fn test_in_parallel_keeps_the_items_order() -> Result<(), Box<dyn std::error::Error>> {
         let items: Vec<u64> = (0..100).collect();
+        // Workers finish out of order: item 0 completes only after another
+        // worker has done the last item. A lone worker would wait on itself.
+        let several_workers = std::thread::available_parallelism()?.get() > 1;
+        let (last_done, wait_for_last) = std::sync::mpsc::channel();
+        let wait_for_last = std::sync::Mutex::new(wait_for_last);
 
-        let squares = in_parallel(&items, |n| {
-            // uneven work, so workers finish out of order
-            std::thread::sleep(std::time::Duration::from_micros(100 - n));
-            n * n
-        });
+        let squares = in_parallel(&items, |&n| {
+            if n == 0 && several_workers {
+                wait_for_last.lock().map_err(|e| e.to_string())?.recv().map_err(|e| e.to_string())?;
+            }
+            if n == 99 {
+                last_done.send(()).map_err(|e| e.to_string())?;
+            }
+            Ok::<_, String>(n * n)
+        })
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
 
         assert_eq!(squares, items.iter().map(|n| n * n).collect::<Vec<_>>());
+        Ok(())
     }
 
     #[test]
-    fn a_file_without_slides_is_refused() {
-        assert!(matches!(deck_of(Vec::new(), None), Err(PipelineError::NoSlides)));
+    fn test_deck_of_refuses_a_file_without_slides() -> Result<(), Box<dyn std::error::Error>> {
+        let result = deck_of(Vec::new(), None);
+        assert!(matches!(result, Err(PipelineError::NoSlides)), "got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn detects_html() {
-        assert_eq!(detect_format(Path::new("talk.html")).unwrap(), Format::Html);
-        assert_eq!(detect_format(Path::new("talk.HTM")).unwrap(), Format::Html);
+    fn test_detect_format_recognizes_html() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(detect_format(Path::new("talk.html"))?, Format::Html);
+        assert_eq!(detect_format(Path::new("talk.HTM"))?, Format::Html);
+        Ok(())
     }
 
     #[test]
-    fn detects_key() {
-        assert_eq!(detect_format(Path::new("talk.key")).unwrap(), Format::Key);
+    fn test_detect_format_recognizes_key() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(detect_format(Path::new("talk.key"))?, Format::Key);
+        Ok(())
     }
 
     #[test]
-    fn is_case_insensitive() {
-        assert_eq!(detect_format(Path::new("talk.PDF")).unwrap(), Format::Pdf);
+    fn test_detect_format_is_case_insensitive() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(detect_format(Path::new("talk.PDF"))?, Format::Pdf);
+        Ok(())
     }
 
     #[test]
-    fn rejects_odp_explicitly() {
-        let err = detect_format(Path::new("talk.odp")).unwrap_err();
-        assert!(matches!(err, PipelineError::UnsupportedExtension(ext) if ext == "odp"));
+    fn test_detect_format_rejects_odp_explicitly() -> Result<(), Box<dyn std::error::Error>> {
+        let result = detect_format(Path::new("talk.odp"));
+        assert!(
+            matches!(&result, Err(PipelineError::UnsupportedExtension(ext)) if ext == "odp"),
+            "got {result:?}"
+        );
+        Ok(())
     }
 
     #[test]
-    fn rejects_missing_extension() {
-        assert!(detect_format(Path::new("talk")).is_err());
+    fn test_detect_format_rejects_missing_extension() -> Result<(), Box<dyn std::error::Error>> {
+        let result = detect_format(Path::new("talk"));
+        assert!(matches!(result, Err(_)), "got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn only_an_unrecognized_schema_falls_back_to_keynote_app() {
+    fn test_should_fall_back_to_keynote_app_only_for_an_unrecognized_schema() -> Result<(), Box<dyn std::error::Error>> {
         // The core constraint of the native path, pinned without needing
         // Keynote.app: an envelope we could not parse may be retried through
         // Keynote's own export; anything we recognized and then failed to
@@ -226,27 +251,27 @@ mod tests {
                 "{err:?} must propagate to the user, not silently degrade to the Keynote.app path"
             );
         }
+        Ok(())
     }
 
     /// A `.key` that unzips fine but holds no `.iwa`, i.e. the one thing
     /// that must make `convert()` give up on the native path and fall back.
-    fn unparseable_key_fixture(name: &str) -> std::path::PathBuf {
+    fn unparseable_key_fixture(name: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-fallback-{name}-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("no-iwa.key");
-        let file = std::fs::File::create(&key_path).unwrap();
+        let file = std::fs::File::create(&key_path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())
-            .unwrap();
-        zip.finish().unwrap();
-        key_path
+        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())?;
+        zip.finish()?;
+        Ok(key_path)
     }
 
     #[test]
-    fn convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized() {
+    fn test_convert_falls_back_to_keynote_app_export_when_native_schema_is_unrecognized() -> Result<(), Box<dyn std::error::Error>> {
         // Whatever convert() returns here, it must not be the original
         // KeynoteSchemaUnrecognized: that error has to have been caught and
         // replaced, which is what proves the fallback arm actually ran
@@ -257,10 +282,10 @@ mod tests {
         // up at its 120s Apple Event timeout — so that half lives in the
         // #[ignore]-d twin below, runnable on demand and by Task 17.
         if keynote::is_keynote_installed() {
-            return;
+            return Ok(());
         }
 
-        let key_path = unparseable_key_fixture("nokeynote");
+        let key_path = unparseable_key_fixture("nokeynote")?;
         let result = convert(&key_path);
 
         assert!(
@@ -268,18 +293,19 @@ mod tests {
             "without Keynote.app, convert() must reach the fallback and report KeynoteNotInstalled, not surface KeynoteSchemaUnrecognized directly: {result:?}"
         );
 
-        std::fs::remove_dir_all(key_path.parent().unwrap()).ok();
+        std::fs::remove_dir_all(key_path.parent().ok_or("the fixture lives in its own folder")?).ok();
+        Ok(())
     }
 
     #[test]
     #[ignore = "drives a real Keynote.app export: needs Keynote installed and takes ~2 minutes to hit osascript's Apple Event timeout"]
-    fn convert_reaches_a_real_keynote_app_export_when_native_schema_is_unrecognized() {
+    fn test_convert_reaches_a_real_keynote_app_export_when_native_schema_is_unrecognized() -> Result<(), Box<dyn std::error::Error>> {
         assert!(
             keynote::is_keynote_installed(),
             "this test is only meaningful with Keynote.app installed"
         );
 
-        let key_path = unparseable_key_fixture("keynote");
+        let key_path = unparseable_key_fixture("keynote")?;
         let result = convert(&key_path);
 
         // Keynote is asked to open a file that is definitely not a
@@ -290,7 +316,8 @@ mod tests {
             "a garbage .key must fail at export, not surface the original schema error: {result:?}"
         );
 
-        std::fs::remove_dir_all(key_path.parent().unwrap()).ok();
+        std::fs::remove_dir_all(key_path.parent().ok_or("the fixture lives in its own folder")?).ok();
+        Ok(())
     }
 }
 
@@ -301,15 +328,14 @@ mod tests {
 mod real_decks {
     #[test]
     #[ignore = "needs a folder of real decks in DECKS"]
-    fn every_deck_in_the_decks_folder_opens() {
-        let dir = std::env::var("DECKS").expect("DECKS must name a folder of decks");
+    fn test_every_deck_in_the_decks_folder_opens() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::var("DECKS").map_err(|_| "DECKS must name a folder of decks")?;
         let mut failed = Vec::new();
-        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).collect();
+        let mut entries: Vec<_> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).collect();
         entries.sort();
         for path in entries {
-            let t = std::time::Instant::now();
             let result = super::convert(&path);
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let name = path.file_name().ok_or("a folder entry has a name")?.to_string_lossy().into_owned();
             match result {
                 Ok(deck) => {
                     let kinds: std::collections::BTreeMap<&str, usize> = deck.slides.iter().fold(Default::default(), |mut m, s| {
@@ -317,14 +343,15 @@ mod real_decks {
                     let notes = deck.slides.iter().filter(|s| s.notes.is_some()).count();
                     let flagged = deck.slides.iter().filter(|s| s.is_probably_notes_export).count();
                     let overlays: usize = deck.slides.iter().map(|s| s.overlays.len()).sum();
-                    eprintln!("OK  {:>6.2}s {name}: {} slides {kinds:?} notes={notes} flagged={flagged} overlays={overlays}", t.elapsed().as_secs_f32(), deck.slides.len());
+                    eprintln!("OK  {name}: {} slides {kinds:?} notes={notes} flagged={flagged} overlays={overlays}", deck.slides.len());
                 }
                 Err(e) => {
-                    eprintln!("ERR {:>6.2}s {name}: {e}", t.elapsed().as_secs_f32());
+                    eprintln!("ERR {name}: {e}");
                     failed.push(name);
                 }
             }
         }
         assert!(failed.is_empty(), "did not open: {failed:?}");
+        Ok(())
     }
 }
