@@ -1,4 +1,4 @@
-use crate::pipeline::chart_render::{ChartKind, ChartSpec, ChartStyle};
+use crate::pipeline::chart_render::{ChartKind, ChartSpec, ChartStyle, ValueAxis};
 use super::shapes::css_color;
 use crate::pipeline::keynote_native::schema;
 use schema::tsch::generated;
@@ -85,6 +85,32 @@ pub fn value_label_style_index(style: &generated::ChartAxisStyleArchive) -> Opti
         .tschchartaxisvaluelabelparagraphstyleindex
         .or(style.tschchartaxisdefaultlabelparagraphstyleindex)
         .and_then(|i| usize::try_from(i).ok())
+}
+
+/// Keynote's value axis step count when the axis sets none.
+const KEYNOTE_VALUE_STEPS: u32 = 4;
+/// More steps than any real axis; a crafted count must not ask charming
+/// for millions of gridlines.
+const MAX_VALUE_STEPS: u32 = 100;
+/// `tschchartaxisvaluescale` of a log axis (1 linear, 3 percent), from
+/// TSCharts' `p_selectAxisClassForScale:`.
+const LOG_SCALE: i32 = 2;
+
+/// The value axis settings of a (resolved) axis non-style.
+pub fn value_axis(props: &generated::ChartAxisNonStyleArchive) -> ValueAxis {
+    let bound = |n: &Option<schema::tsch::ChartsNsNumberDoubleArchive>| {
+        n.as_ref()?.number_archive.filter(|v| v.is_finite())
+    };
+    ValueAxis {
+        steps: props
+            .tschchartaxisvaluenumberofmajorgridlines
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| (1..=MAX_VALUE_STEPS).contains(n))
+            .unwrap_or(KEYNOTE_VALUE_STEPS),
+        min: bound(&props.tschchartaxisdefaultusermin),
+        max: bound(&props.tschchartaxisdefaultusermax),
+        log: props.tschchartaxisvaluescale == Some(LOG_SCALE),
+    }
 }
 
 #[cfg(test)]
@@ -230,5 +256,26 @@ mod tests {
         };
 
         assert_eq!(value_label_style_index(&style), Some(5));
+    }
+
+    #[test]
+    fn value_axis_reads_steps_bounds_and_scale_and_defaults_to_four_steps() {
+        let number = |v: f64| Some(schema::tsch::ChartsNsNumberDoubleArchive { number_archive: Some(v) });
+        let props = generated::ChartAxisNonStyleArchive {
+            tschchartaxisvaluenumberofmajorgridlines: Some(5),
+            tschchartaxisdefaultusermin: number(-10.0),
+            tschchartaxisdefaultusermax: number(f64::INFINITY),
+            tschchartaxisvaluescale: Some(LOG_SCALE),
+            ..Default::default()
+        };
+
+        let axis = value_axis(&props);
+        assert_eq!((axis.steps, axis.min, axis.max, axis.log), (5, Some(-10.0), None, true));
+
+        let unset = value_axis(&generated::ChartAxisNonStyleArchive {
+            tschchartaxisvaluenumberofmajorgridlines: Some(1_000_000),
+            ..Default::default()
+        });
+        assert_eq!((unset.steps, unset.min, unset.max, unset.log), (KEYNOTE_VALUE_STEPS, None, None, false));
     }
 }
