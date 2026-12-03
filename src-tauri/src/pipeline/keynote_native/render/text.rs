@@ -317,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn split_into_runs_cuts_at_both_tables_and_carries_each_style_in_force() {
+    fn test_split_into_runs_cuts_at_both_tables_and_carries_each_style_in_force() -> Result<(), Box<dyn std::error::Error>> {
         let text = "обычный ЖИРНЫЙ\nвторой";
         let runs = split_into_runs(text, Some(&table(&[(0, 10), (15, 11)])), Some(&table(&[(0, 1), (8, 2)])));
 
@@ -330,46 +330,51 @@ mod tests {
                 ("второй", Some(11), Some(2)),
             ]
         );
+        Ok(())
     }
 
     #[test]
-    fn split_into_runs_without_tables_is_one_unstyled_run() {
+    fn test_split_into_runs_without_tables_is_one_unstyled_run() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("простой текст", None, None);
 
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].text, "простой текст");
         assert_eq!((runs[0].para_ref, runs[0].char_ref), (None, None));
+        Ok(())
     }
 
     #[test]
-    fn split_into_runs_keeps_the_paragraph_style_through_an_entry_without_one() {
+    fn test_split_into_runs_keeps_the_paragraph_style_through_an_entry_without_one() -> Result<(), Box<dyn std::error::Error>> {
         let mut para = table(&[(0, 1), (4, 0)]);
         para.entries[1].object = None;
 
         let runs = split_into_runs("abc\ndef", Some(&para), None);
 
         assert!(runs.iter().all(|r| r.para_ref == Some(1)), "{:?}", runs.iter().map(|r| r.para_ref).collect::<Vec<_>>());
+        Ok(())
     }
 
     #[test]
-    fn split_into_runs_counts_character_index_in_utf16_units() {
+    fn test_split_into_runs_counts_character_index_in_utf16_units() -> Result<(), Box<dyn std::error::Error>> {
         // "😀" is 2 UTF-16 units: offset 5 falls right after it.
         let runs = split_into_runs("Hi 😀 there", None, Some(&table(&[(0, 1), (5, 2)])));
 
         assert_eq!(runs[0].text, "Hi 😀");
         assert_eq!(runs[1].text, " there");
+        Ok(())
     }
 
     #[test]
-    fn split_into_runs_snaps_an_index_inside_a_surrogate_pair_to_the_char_start() {
+    fn test_split_into_runs_snaps_an_index_inside_a_surrogate_pair_to_the_char_start() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("Hi 😀 there", None, Some(&table(&[(0, 1), (4, 2)])));
 
         assert_eq!(runs[0].text, "Hi ");
         assert_eq!(runs[1].text, "😀 there");
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_breaks_lines_and_spaces_them_by_font_size() {
+    fn test_render_text_block_breaks_lines_and_spaces_them_by_font_size() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("Заголовок\nтекст", Some(&table(&[(0, 1), (10, 2)])), None);
         let fragment = render_text_block(
             &runs,
@@ -381,10 +386,11 @@ mod tests {
         assert!(fragment.0.contains(r#"<tspan x="10" y="36" font-size="40">Заголовок</tspan>"#), "{}", fragment.0);
         // second line starts one 40pt line (48) down, baseline at 48 + 20 * 0.9
         assert!(fragment.0.contains(r#"<tspan x="10" y="66" font-size="20">текст</tspan>"#), "{}", fragment.0);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_keeps_runs_of_one_line_on_that_line_with_their_own_style() {
+    fn test_render_text_block_keeps_runs_of_one_line_on_that_line_with_their_own_style() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("обычный жирный", None, Some(&table(&[(0, 1), (8, 2)])));
         let fragment = render_text_block(
             &runs,
@@ -399,27 +405,30 @@ mod tests {
 
         assert!(fragment.0.contains(r#"<tspan x="0" y="9" font-size="10">обычный </tspan>"#), "{}", fragment.0);
         assert!(fragment.0.contains(r#"<tspan font-size="10" font-weight="bold">жирный</tspan>"#), "{}", fragment.0);
+        Ok(())
     }
 
     #[test]
-    fn style_attrs_maps_font_name_to_a_family_with_a_sans_fallback() {
+    fn test_style_attrs_maps_font_name_to_a_family_with_a_sans_fallback() -> Result<(), Box<dyn std::error::Error>> {
         let style = schema::tswp::CharacterStylePropertiesArchive {
             font_name: Some("HelveticaNeue-Bold".into()),
             ..Default::default()
         };
 
         assert_eq!(style_attrs(Some(&style)), r#" font-family="'HelveticaNeue-Bold', sans-serif""#);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_escapes_xml_special_characters() {
+    fn test_render_text_block_escapes_xml_special_characters() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("A & B < C", None, None);
 
         assert!(render_text_block(&runs, |_| RunStyle::default(), &top_left(0.0, 0.0), &one_per_char).0.contains("A &amp; B &lt; C"));
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_centers_a_line_both_ways_in_its_box() {
+    fn test_render_text_block_centers_a_line_both_ways_in_its_box() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("Имя", None, None);
         let area = TextBox { x: 0.0, y: 0.0, width: 100.0, height: 50.0, valign: Align::Middle };
 
@@ -432,10 +441,11 @@ mod tests {
 
         // one 12pt-tall line centred in 50: top 19, baseline 19 + 9
         assert!(fragment.0.contains(r#"x="50" y="28" text-anchor="middle""#), "{}", fragment.0);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_wraps_at_the_last_space_that_fits() {
+    fn test_render_text_block_wraps_at_the_last_space_that_fits() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("один два три\nчетыре", None, None);
         let area = TextBox { width: 9.0, ..top_left(0.0, 0.0) };
 
@@ -443,10 +453,11 @@ mod tests {
 
         // "один два" is 8 wide and fits; "три" would make it 12
         assert_eq!(line_texts(&fragment.0), ["один два", "три", "четыре"]);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_does_not_break_a_word_where_its_style_changes() {
+    fn test_render_text_block_does_not_break_a_word_where_its_style_changes() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("ab cdef gh", None, Some(&table(&[(0, 1), (5, 2)])));
         let area = TextBox { width: 7.0, ..top_left(0.0, 0.0) };
 
@@ -454,39 +465,43 @@ mod tests {
 
         // "ab cd" + "ef" is 7 wide; breaking at the style change would split "cdef"
         assert_eq!(line_texts(&fragment.0), ["ab cdef", "gh"]);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_breaks_a_word_wider_than_the_box_between_letters() {
+    fn test_render_text_block_breaks_a_word_wider_than_the_box_between_letters() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("а длиннющее б", None, None);
         let area = TextBox { width: 3.0, ..top_left(0.0, 0.0) };
 
         let fragment = render_text_block(&runs, |_| RunStyle::default(), &area, &one_per_char);
 
         assert_eq!(line_texts(&fragment.0), ["а", "дли", "нню", "щее", "б"]);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_does_not_wrap_a_box_that_grows_with_its_text() {
+    fn test_render_text_block_does_not_wrap_a_box_that_grows_with_its_text() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("один два три", None, None);
 
         let fragment = render_text_block(&runs, |_| RunStyle::default(), &top_left(0.0, 0.0), &one_per_char);
 
         assert_eq!(line_texts(&fragment.0), ["один два три"]);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_centers_a_wrapped_line_without_its_trailing_space() {
+    fn test_render_text_block_centers_a_wrapped_line_without_its_trailing_space() -> Result<(), Box<dyn std::error::Error>> {
         let runs = split_into_runs("ab cd", None, None);
         let area = TextBox { width: 3.0, ..top_left(0.0, 0.0) };
 
         let fragment = render_text_block(&runs, |_| RunStyle { align: Align::Middle, ..Default::default() }, &area, &one_per_char);
 
         assert_eq!(line_texts(&fragment.0), ["ab", "cd"]);
+        Ok(())
     }
 
     #[test]
-    fn render_text_block_measures_each_word_in_its_own_style() {
+    fn test_render_text_block_measures_each_word_in_its_own_style() -> Result<(), Box<dyn std::error::Error>> {
         // "ab " at 1pt/char and "cd" at 10pt/char: 3 + 20 > 21, so cd wraps
         // (and, at 20, fits its own line whole).
         let runs = split_into_runs("ab cd", None, Some(&table(&[(0, 1), (3, 2)])));
@@ -503,13 +518,15 @@ mod tests {
         );
 
         assert_eq!(line_texts(&fragment.0), ["ab", "cd"]);
+        Ok(())
     }
 
     #[test]
-    fn align_maps_appkit_paragraph_alignment() {
+    fn test_align_maps_appkit_paragraph_alignment() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(Align::from_paragraph(Some(1)), Align::End);
         assert_eq!(Align::from_paragraph(Some(2)), Align::Middle);
         assert_eq!(Align::from_paragraph(Some(4)), Align::Start);
         assert_eq!(Align::from_paragraph(None), Align::Start);
+        Ok(())
     }
 }
