@@ -314,34 +314,25 @@ mod tests {
         // the beachball) for the entire duration. The fix wraps the
         // CPU-bound work in spawn_blocking.
         //
-        // On a single-worker-thread runtime, a concurrent task can only make
-        // progress *while the blocking work runs* if that work is truly
-        // off-thread — so total elapsed time for both together is the
-        // signal: overlapping (spawn_blocking) finishes in ~max(a, b);
-        // sequential (blocking work runs inline) finishes in ~a + b. Checking
-        // the ticker's final tick count after `.await`-ing it to completion
-        // does NOT distinguish these cases — it always reaches its full
-        // count eventually, just later in the buggy case.
-        let ticker = async {
-            for _ in 0..20 {
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        };
-
+        // On a single-worker-thread runtime, the async side can only run
+        // *while* the blocking work is in progress if that work is truly
+        // off-thread. So the blocking work waits for a signal only the async
+        // side sends: off-thread it arrives at once; inline it never could,
+        // and the wait gives up. No wall-clock margins, so a loaded machine
+        // cannot fail it.
+        let (signal, wait) = std::sync::mpsc::channel::<()>();
         let heavy = async {
-            tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(80)))
+            tauri::async_runtime::spawn_blocking(move || wait.recv_timeout(std::time::Duration::from_secs(10)).is_ok())
                 .await
-                .unwrap();
+                .unwrap()
+        };
+        let other_task = async move {
+            tokio::task::yield_now().await;
+            signal.send(()).unwrap();
         };
 
-        let start = std::time::Instant::now();
-        tokio::join!(ticker, heavy);
-        let elapsed = start.elapsed();
+        let (signalled, ()) = tokio::join!(heavy, other_task);
 
-        assert!(
-            elapsed < std::time::Duration::from_millis(150),
-            "ticker (~100ms) and blocking work (~80ms) should overlap and finish in ~max(100,80)ms, \
-             took {elapsed:?} — spawn_blocking isn't keeping the executor free"
-        );
+        assert!(signalled, "spawn_blocking isn't keeping the executor free: the other task never ran");
     }
 }
