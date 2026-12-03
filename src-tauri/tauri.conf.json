@@ -44,6 +44,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": ["../vendor/pdfium/**/*.dylib"]
+    "resources": [
+      "../vendor/pdfium/**/*.dylib"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
   }
 }
