@@ -106,17 +106,15 @@ mod tests {
             duration: 0.0,
             attributes: schema::kn::BuildAttributesArchive::default(),
         };
-        let mut payload = Vec::new();
-        archive.encode(&mut payload).unwrap();
         RawMessage {
             identifier,
             message_type: BUILD_ARCHIVE_MESSAGE_TYPE,
-            payload,
+            payload: archive.encode_to_vec(),
         }
     }
 
     #[test]
-    fn frames_returns_one_frame_with_every_drawable_when_there_are_no_builds() {
+    fn test_frames_returns_one_frame_with_every_drawable_when_there_are_no_builds() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive { messages: vec![] };
         let node = SlideNode {
             style_ref: 0,
@@ -129,10 +127,11 @@ mod tests {
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0], HashSet::from([1, 2, 3]));
+        Ok(())
     }
 
     #[test]
-    fn frames_accumulates_drawables_across_build_steps_in_index_order() {
+    fn test_frames_accumulates_drawables_across_build_steps_in_index_order() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive {
             messages: vec![
                 // build_ref 10 reveals drawable 2, build_ref 11 reveals drawable 3.
@@ -156,10 +155,11 @@ mod tests {
         assert!(result[0].contains(&1) && !result[0].contains(&2) && !result[0].contains(&3));
         assert!(result[1].contains(&1) && result[1].contains(&2) && !result[1].contains(&3));
         assert!(result[2].contains(&1) && result[2].contains(&2) && result[2].contains(&3));
+        Ok(())
     }
 
     #[test]
-    fn frames_folds_multiple_build_chunks_sharing_an_index_into_one_frame() {
+    fn test_frames_folds_multiple_build_chunks_sharing_an_index_into_one_frame() -> Result<(), Box<dyn std::error::Error>> {
         // Two shapes animating in together on the same step share `index`.
         let archive = Archive {
             messages: vec![build_archive_message(10, 2), build_archive_message(11, 3)],
@@ -179,10 +179,11 @@ mod tests {
         assert_eq!(result.len(), 2, "1 static frame + 1 combined build step");
         assert_eq!(result[0], HashSet::from([1]));
         assert_eq!(result[1], HashSet::from([1, 2, 3]));
+        Ok(())
     }
 
     #[test]
-    fn frames_still_emits_a_frame_for_a_step_whose_build_ref_cannot_be_resolved() {
+    fn test_frames_still_emits_a_frame_for_a_step_whose_build_ref_cannot_be_resolved() -> Result<(), Box<dyn std::error::Error>> {
         // Archive missing the BuildArchive message entirely — decode fails,
         // step contributes nothing new, but the frame is still produced.
         let archive = Archive { messages: vec![] };
@@ -198,5 +199,6 @@ mod tests {
         assert_eq!(result.len(), 2);
         assert_eq!(result[0], HashSet::from([1]));
         assert_eq!(result[1], HashSet::from([1]));
+        Ok(())
     }
 }

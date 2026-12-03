@@ -15,7 +15,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_image_embeds_the_bytes_as_a_base64_data_uri() {
+    fn test_render_image_embeds_the_bytes_as_a_base64_data_uri() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = b"not-really-a-png";
 
         let fragment = render_image(bytes, "image/png", 5.0, 5.0, 50.0, 50.0, "none");
@@ -25,5 +25,6 @@ mod tests {
         assert!(fragment.0.contains(r#"x="5""#));
         assert!(fragment.0.contains(r#"width="50""#));
         assert!(fragment.0.contains(r#"preserveAspectRatio="none""#));
+        Ok(())
     }
 }

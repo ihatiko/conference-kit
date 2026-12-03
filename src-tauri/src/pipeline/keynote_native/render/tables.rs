@@ -514,7 +514,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_cell_reads_a_string_key_and_skips_the_suggest_and_format_ids() {
+    fn test_parse_cell_reads_a_string_key_and_skips_the_suggest_and_format_ids() -> Result<(), Box<dyn std::error::Error>> {
         // "Имя" in the table.key fixture: flags 0x21008.
         let bytes = cell(TEXT, 0x21008, &[1, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0]);
 
@@ -522,10 +522,11 @@ mod tests {
             parse_cell(&bytes),
             Some(Cell { value: CellValue::Text(1), cell_style: None, text_style: None, format: None })
         );
+        Ok(())
     }
 
     #[test]
-    fn parse_cell_decodes_a_decimal128_number_and_its_number_format() {
+    fn test_parse_cell_decodes_a_decimal128_number_and_its_number_format() -> Result<(), Box<dyn std::error::Error>> {
         // 10 in the table.key fixture: coefficient 10, exponent bits 0x3040;
         // suggestion 1, number format 2.
         let mut d128 = [0u8; 16];
@@ -534,28 +535,30 @@ mod tests {
         d128[15] = 0x30;
         let bytes = cell(NUMBER, 0x3001, &[d128.as_slice(), &ids(&[1, 2])].concat());
 
-        let parsed = parse_cell(&bytes).unwrap();
+        let parsed = parse_cell(&bytes).ok_or("cell did not parse")?;
         assert_eq!((parsed.value, parsed.format), (CellValue::Number(10.0), Some(2)));
+        Ok(())
     }
 
     #[test]
-    fn parse_cell_takes_the_format_id_of_the_cells_value_type() {
+    fn test_parse_cell_takes_the_format_id_of_the_cells_value_type() -> Result<(), Box<dyn std::error::Error>> {
         let currency = cell(CURRENCY, 0x2 | 0x2000 | 0x4000, &[2.5f64.to_le_bytes().as_slice(), &ids(&[3, 4])].concat());
         let date = cell(DATE, 0x4 | 0x40 | 0x8000, &[1.0f64.to_le_bytes().as_slice(), &ids(&[9, 6])].concat());
         let duration = cell(DURATION, 0x2 | 0x10000, &[60.0f64.to_le_bytes().as_slice(), &ids(&[7])].concat());
 
-        let currency = parse_cell(&currency).unwrap();
+        let currency = parse_cell(&currency).ok_or("cell did not parse")?;
         assert_eq!((currency.value, currency.format), (CellValue::Number(2.5), Some(4)));
         assert_eq!(
             parse_cell(&date),
             Some(Cell { value: CellValue::Date(1.0), cell_style: None, text_style: Some(9), format: Some(6) })
         );
-        let duration = parse_cell(&duration).unwrap();
+        let duration = parse_cell(&duration).ok_or("cell did not parse")?;
         assert_eq!((duration.value, duration.format), (CellValue::Duration(60.0), Some(7)));
+        Ok(())
     }
 
     #[test]
-    fn decimal128_applies_exponent_and_sign() {
+    fn test_decimal128_applies_exponent_and_sign() -> Result<(), Box<dyn std::error::Error>> {
         let mut d128 = [0u8; 16];
         d128[0] = 25;
         // exponent 6176 - 1 = 6175 -> bits 0x303E, sign bit set
@@ -563,10 +566,11 @@ mod tests {
         d128[15] = 0x30 | 0x80;
 
         assert_eq!(decimal128(&d128), -2.5);
+        Ok(())
     }
 
     #[test]
-    fn parse_cell_reads_a_double_and_the_cell_and_text_style_keys() {
+    fn test_parse_cell_reads_a_double_and_the_cell_and_text_style_keys() -> Result<(), Box<dyn std::error::Error>> {
         let fields = [2.5f64.to_le_bytes().as_slice(), &[7, 0, 0, 0], &[9, 0, 0, 0]].concat();
         let bytes = cell(NUMBER, 0x2 | 0x20 | 0x40, &fields);
 
@@ -574,23 +578,26 @@ mod tests {
             parse_cell(&bytes),
             Some(Cell { value: CellValue::Number(2.5), cell_style: Some(7), text_style: Some(9), format: None })
         );
+        Ok(())
     }
 
     #[test]
-    fn parse_cell_reports_rich_text_as_unsupported() {
+    fn test_parse_cell_reports_rich_text_as_unsupported() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = cell(9, 0x10, &[1, 0, 0, 0]);
 
-        assert_eq!(parse_cell(&bytes).unwrap().value, CellValue::Unsupported(9));
+        assert_eq!(parse_cell(&bytes).ok_or("cell did not parse")?.value, CellValue::Unsupported(9));
+        Ok(())
     }
 
     #[test]
-    fn parse_cell_is_none_for_a_truncated_cell() {
+    fn test_parse_cell_is_none_for_a_truncated_cell() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(parse_cell(&cell(TEXT, 0x8, &[1, 0])), None);
         assert_eq!(parse_cell(&cell(NUMBER, 0x2000, &[1, 0])), None);
+        Ok(())
     }
 
     #[test]
-    fn row_cells_skips_empty_columns() {
+    fn test_row_cells_skips_empty_columns() -> Result<(), Box<dyn std::error::Error>> {
         let first = cell(TEXT, 0x8, &[1, 0, 0, 0]);
         let second = cell(TEXT, 0x8, &[2, 0, 0, 0]);
         let buffer = [first.clone(), second].concat();
@@ -602,10 +609,11 @@ mod tests {
         let cells: Vec<_> = row_cells(&offsets, &buffer).into_iter().map(|(c, cell)| (c, cell.value)).collect();
 
         assert_eq!(cells, vec![(0, CellValue::Text(1)), (2, CellValue::Text(2))]);
+        Ok(())
     }
 
     #[test]
-    fn tile_rows_start_where_the_row_tile_tree_says() {
+    fn test_tile_rows_start_where_the_row_tile_tree_says() -> Result<(), Box<dyn std::error::Error>> {
         let store = schema::tst::DataStore {
             row_tile_tree: Some(schema::tst::TableRbTree {
                 nodes: vec![
@@ -620,26 +628,29 @@ mod tests {
 
         assert_eq!((first_row(0), first_row(1)), (0, 300));
         assert_eq!(first_row(2), 512, "a tile missing from the tree falls back to tileid × 256");
+        Ok(())
     }
 
     #[test]
-    fn tile_rows_without_a_tree_are_tileid_times_the_tile_size() {
+    fn test_tile_rows_without_a_tree_are_tileid_times_the_tile_size() -> Result<(), Box<dyn std::error::Error>> {
         let mut store = schema::tst::DataStore::default();
         assert_eq!(tile_first_rows(&store)(2), 512);
 
         store.tiles.tile_size = Some(100);
         assert_eq!(tile_first_rows(&store)(2), 200);
+        Ok(())
     }
 
     #[test]
-    fn format_number_without_a_format_uses_the_shortest_plain_form() {
+    fn test_format_number_without_a_format_uses_the_shortest_plain_form() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(format_number(10.0, None, &ru()), ("10".into(), false));
         assert_eq!(format_number(2.5, None, &ru()), ("2.5".into(), false));
         assert_eq!(format_number(2.5, Some(&number_format(271)), &ru()), ("2.5".into(), false), "custom format");
+        Ok(())
     }
 
     #[test]
-    fn a_decimal_format_applies_places_grouping_and_the_locale_separators() {
+    fn test_a_decimal_format_applies_places_grouping_and_the_locale_separators() -> Result<(), Box<dyn std::error::Error>> {
         let format = FormatStructArchive {
             decimal_places: Some(2),
             show_thousands_separator: Some(true),
@@ -652,10 +663,11 @@ mod tests {
         assert_eq!(text(123.0, &format, &en()), "123.00");
         assert_eq!(text(2.5, &auto, &ru()), "2,5");
         assert_eq!(text(10.0, &auto, &ru()), "10");
+        Ok(())
     }
 
     #[test]
-    fn negative_styles_are_minus_red_and_brackets() {
+    fn test_negative_styles_are_minus_red_and_brackets() -> Result<(), Box<dyn std::error::Error>> {
         let style = |negative_style| FormatStructArchive { negative_style: Some(negative_style), ..number_format(DECIMAL_FORMAT) };
 
         assert_eq!(format_number(-5.0, Some(&style(0)), &en()), ("-5".into(), false));
@@ -663,10 +675,11 @@ mod tests {
         assert_eq!(format_number(-5.0, Some(&style(2)), &en()), ("(5)".into(), false));
         assert_eq!(format_number(-5.0, Some(&style(3)), &en()), ("(5)".into(), true));
         assert_eq!(format_number(5.0, Some(&style(3)), &en()), ("5".into(), false));
+        Ok(())
     }
 
     #[test]
-    fn a_currency_format_places_the_symbol_by_the_locale_pattern() {
+    fn test_a_currency_format_places_the_symbol_by_the_locale_pattern() -> Result<(), Box<dyn std::error::Error>> {
         let currency = |code: &str| FormatStructArchive {
             decimal_places: Some(2),
             show_thousands_separator: Some(true),
@@ -685,28 +698,31 @@ mod tests {
         let rub = FormatStructArchive { use_accounting_style: Some(true), ..currency("RUB") };
         assert_eq!(accounting_symbol(&rub, &ru()), None, "a symbol after the number stays beside it");
         assert_eq!(text(-3.0, &rub, &ru()), "(3,00\u{a0}₽)");
+        Ok(())
     }
 
     #[test]
-    fn a_percent_format_scales_by_100_in_the_locale_pattern() {
+    fn test_a_percent_format_scales_by_100_in_the_locale_pattern() -> Result<(), Box<dyn std::error::Error>> {
         let format = FormatStructArchive { decimal_places: Some(1), ..number_format(PERCENT_FORMAT) };
         let whole = FormatStructArchive { decimal_places: Some(0), ..number_format(PERCENT_FORMAT) };
 
         assert_eq!(text(0.125, &format, &en()), "12.5%");
         assert_eq!(text(0.126, &whole, &ru()), "13\u{a0}%");
+        Ok(())
     }
 
     #[test]
-    fn a_scientific_format_writes_a_signed_two_digit_exponent() {
+    fn test_a_scientific_format_writes_a_signed_two_digit_exponent() -> Result<(), Box<dyn std::error::Error>> {
         let format = FormatStructArchive { decimal_places: Some(2), ..number_format(SCIENTIFIC_FORMAT) };
 
         assert_eq!(text(12345.0, &format, &en()), "1.23E+04");
         assert_eq!(text(0.00123, &format, &ru()), "1,23E-03");
         assert_eq!(text(-12345.0, &format, &en()), "-1.23E+04");
+        Ok(())
     }
 
     #[test]
-    fn a_fraction_format_uses_its_denominator_or_digit_limit() {
+    fn test_a_fraction_format_uses_its_denominator_or_digit_limit() -> Result<(), Box<dyn std::error::Error>> {
         let accuracy = |a| FormatStructArchive { fraction_accuracy: Some(a), ..number_format(FRACTION_FORMAT) };
 
         assert_eq!(text(1.5, &accuracy(4), &en()), "1 2/4", "quarters stay unreduced");
@@ -716,10 +732,11 @@ mod tests {
         assert_eq!(text(0.314, &accuracy(0xFFFF_FFFE), &en()), "27/86", "up to two digits");
         assert_eq!(text(1.999, &accuracy(0xFFFF_FFFF), &en()), "2");
         assert_eq!(text(-1.5, &accuracy(2), &en()), "-1 1/2");
+        Ok(())
     }
 
     #[test]
-    fn a_date_format_follows_its_icu_pattern_in_the_deck_language() {
+    fn test_a_date_format_follows_its_icu_pattern_in_the_deck_language() -> Result<(), Box<dyn std::error::Error>> {
         let pattern = |p: &str| FormatStructArchive { date_time_format: Some(p.into()), ..number_format(261) };
         let dec_4_2026 = 818_035_200.0;
         let feb_1_2001_afternoon = 31.0 * 86_400.0 + 13.0 * 3600.0 + 5.0 * 60.0 + 9.0;
@@ -733,10 +750,11 @@ mod tests {
         assert_eq!(format_date(-31_708_800.0, None, &ru()), "31.12.1999", "before the epoch, locale's short date");
         assert_eq!(format_date(-31_708_800.0, None, &en()), "12/31/99");
         assert_eq!(format_date(1e300, None, &en()), format!("{}", 1e300), "out of range: plain");
+        Ok(())
     }
 
     #[test]
-    fn a_duration_format_uses_its_units_and_style() {
+    fn test_a_duration_format_uses_its_units_and_style() -> Result<(), Box<dyn std::error::Error>> {
         let duration = |style, largest, smallest| FormatStructArchive {
             duration_style: Some(style),
             duration_unit_largest: Some(largest),
@@ -754,5 +772,6 @@ mod tests {
         assert_eq!(format_duration(7200.0, Some(&auto), "en_US"), "2 hours");
         assert_eq!(format_duration(3723.0, Some(&duration(2, 4, 16)), "ru_RU"), "1 час 2 минуты 3 секунды");
         assert_eq!(format_duration(3.5, Some(&duration(2, 16, 32)), "ru_RU"), "3 секунды 500 миллисекунд");
+        Ok(())
     }
 }

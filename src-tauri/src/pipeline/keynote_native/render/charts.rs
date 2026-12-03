@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn extract_chart_spec_reads_row_names_as_categories_and_one_series_per_column() {
+    fn test_extract_chart_spec_reads_row_names_as_categories_and_one_series_per_column() -> Result<(), Box<dyn std::error::Error>> {
         let grid = schema::tsch::ChartGridArchive {
             row_name: vec!["Q1".into(), "Q2".into()],
             column_name: vec!["Выручка".into(), "Прибыль".into()],
@@ -141,10 +141,11 @@ mod tests {
             vec![("Выручка".to_string(), vec![100.0, 150.0]), ("Прибыль".to_string(), vec![20.0, 30.0]),]
         );
         assert!(matches!(spec.kind, ChartKind::Bar));
+        Ok(())
     }
 
     #[test]
-    fn extract_chart_spec_reads_one_series_per_row_when_the_chart_is_grouped_by_row() {
+    fn test_extract_chart_spec_reads_one_series_per_row_when_the_chart_is_grouped_by_row() -> Result<(), Box<dyn std::error::Error>> {
         let grid = schema::tsch::ChartGridArchive {
             row_name: vec!["2024".into(), "2025".into()],
             column_name: vec!["A".into(), "B".into(), "C".into()],
@@ -165,10 +166,11 @@ mod tests {
             spec.series,
             vec![("2024".to_string(), vec![1.0, 2.0, 3.0]), ("2025".to_string(), vec![4.0, 5.0, 6.0])]
         );
+        Ok(())
     }
 
     #[test]
-    fn extract_chart_spec_handles_a_single_series_grid_the_same_way() {
+    fn test_extract_chart_spec_handles_a_single_series_grid_the_same_way() -> Result<(), Box<dyn std::error::Error>> {
         let grid = schema::tsch::ChartGridArchive {
             row_name: vec!["A".into()],
             column_name: vec!["s1".into()],
@@ -178,10 +180,11 @@ mod tests {
         let spec = extract_chart_spec(&schema::tsch::ChartArchive::default(), &grid);
 
         assert_eq!(spec.series, vec![("s1".to_string(), vec![5.0])]);
+        Ok(())
     }
 
     #[test]
-    fn extract_chart_spec_does_not_panic_when_a_row_is_missing_a_value_for_a_column() {
+    fn test_extract_chart_spec_does_not_panic_when_a_row_is_missing_a_value_for_a_column() -> Result<(), Box<dyn std::error::Error>> {
         // More columns than a given row has values for (ragged grid_row).
         let grid = schema::tsch::ChartGridArchive {
             row_name: vec!["Q1".into()],
@@ -192,10 +195,11 @@ mod tests {
         let spec = extract_chart_spec(&schema::tsch::ChartArchive::default(), &grid);
 
         assert_eq!(spec.series, vec![("s1".to_string(), vec![1.0]), ("s2".to_string(), vec![0.0]),]);
+        Ok(())
     }
 
     #[test]
-    fn extract_chart_spec_does_not_panic_when_there_are_more_categories_than_columns() {
+    fn test_extract_chart_spec_does_not_panic_when_there_are_more_categories_than_columns() -> Result<(), Box<dyn std::error::Error>> {
         let grid = schema::tsch::ChartGridArchive {
             row_name: vec!["Q1".into(), "Q2".into(), "Q3".into()],
             column_name: vec!["s1".into()],
@@ -210,10 +214,11 @@ mod tests {
 
         assert_eq!(spec.categories, vec!["Q1", "Q2", "Q3"]);
         assert_eq!(spec.series, vec![("s1".to_string(), vec![1.0, 2.0, 3.0])]);
+        Ok(())
     }
 
     #[test]
-    fn map_chart_kind_maps_line_area_pie_and_scatter_types() {
+    fn test_map_chart_kind_maps_line_area_pie_and_scatter_types() -> Result<(), Box<dyn std::error::Error>> {
         use schema::tsch::ChartType;
 
         let kind_for = |chart_type: ChartType| {
@@ -226,6 +231,7 @@ mod tests {
         assert!(matches!(kind_for(ChartType::PieChartType2D), ChartKind::Pie));
         assert!(matches!(kind_for(ChartType::ScatterChartType2D), ChartKind::Scatter));
         assert!(matches!(kind_for(ChartType::ColumnChartType2D), ChartKind::Bar));
+        Ok(())
     }
 
     fn fill(r: f32, g: f32, b: f32) -> Option<schema::tsd::FillArchive> {
@@ -236,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn series_color_takes_the_fill_for_the_chart_kind_and_falls_back_to_the_default() {
+    fn test_series_color_takes_the_fill_for_the_chart_kind_and_falls_back_to_the_default() -> Result<(), Box<dyn std::error::Error>> {
         let style = generated::ChartSeriesStyleArchive {
             tschchartseriescolumnfill: fill(1.0, 0.0, 0.0),
             tschchartseriesdefaultfill: fill(0.0, 0.0, 1.0),
@@ -245,10 +251,11 @@ mod tests {
 
         assert_eq!(series_color(&ChartKind::Bar, &style).as_deref(), Some("rgb(255,0,0)"));
         assert_eq!(series_color(&ChartKind::Pie, &style).as_deref(), Some("rgb(0,0,255)"));
+        Ok(())
     }
 
     #[test]
-    fn value_label_style_index_prefers_the_value_axis_index() {
+    fn test_value_label_style_index_prefers_the_value_axis_index() -> Result<(), Box<dyn std::error::Error>> {
         let style = generated::ChartAxisStyleArchive {
             tschchartaxisvaluelabelparagraphstyleindex: Some(5),
             tschchartaxisdefaultlabelparagraphstyleindex: Some(3),
@@ -256,10 +263,11 @@ mod tests {
         };
 
         assert_eq!(value_label_style_index(&style), Some(5));
+        Ok(())
     }
 
     #[test]
-    fn value_axis_reads_steps_bounds_and_scale_and_defaults_to_four_steps() {
+    fn test_value_axis_reads_steps_bounds_and_scale_and_defaults_to_four_steps() -> Result<(), Box<dyn std::error::Error>> {
         let number = |v: f64| Some(schema::tsch::ChartsNsNumberDoubleArchive { number_archive: Some(v) });
         let props = generated::ChartAxisNonStyleArchive {
             tschchartaxisvaluenumberofmajorgridlines: Some(5),
@@ -277,5 +285,6 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((unset.steps, unset.min, unset.max, unset.log), (KEYNOTE_VALUE_STEPS, None, None, false));
+        Ok(())
     }
 }

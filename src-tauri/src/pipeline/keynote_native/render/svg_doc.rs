@@ -26,7 +26,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn assemble_svg_wraps_fragments_in_an_svg_root_with_the_given_dimensions() {
+    fn test_assemble_svg_wraps_fragments_in_an_svg_root_with_the_given_dimensions() -> Result<(), Box<dyn std::error::Error>> {
         let fragments = vec![Ok(SvgFragment("<rect/>".into()))];
 
         let (svg, warnings) = assemble_svg(&fragments, 960.0, 540.0);
@@ -34,10 +34,11 @@ mod tests {
         assert!(svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540""#));
         assert!(svg.contains("<rect/>"));
         assert!(warnings.is_empty());
+        Ok(())
     }
 
     #[test]
-    fn assemble_svg_skips_failed_fragments_and_collects_their_warnings() {
+    fn test_assemble_svg_skips_failed_fragments_and_collects_their_warnings() -> Result<(), Box<dyn std::error::Error>> {
         let fragments = vec![
             Ok(SvgFragment("<rect/>".into())),
             Err(ConversionWarning("unsupported 3D chart".into())),
@@ -51,5 +52,6 @@ mod tests {
         assert!(!svg.contains("unsupported"));
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0].0, "unsupported 3D chart");
+        Ok(())
     }
 }

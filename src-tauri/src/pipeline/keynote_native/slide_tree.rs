@@ -177,9 +177,7 @@ mod tests {
     }
 
     fn message<T: Message>(identifier: u64, message_type: u32, body: &T) -> RawMessage {
-        let mut payload = Vec::new();
-        body.encode(&mut payload).unwrap();
-        RawMessage { identifier, message_type, payload }
+        RawMessage { identifier, message_type, payload: body.encode_to_vec() }
     }
 
     fn slide_with_drawable(drawable: u64) -> schema::kn::SlideArchive {
@@ -211,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn slides_follows_the_show_slide_list_and_ignores_theme_master_slides() {
+    fn test_slides_follows_the_show_slide_list_and_ignores_theme_master_slides() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive {
             messages: vec![
                 // A master slide: a SlideArchive no slide node points at.
@@ -224,13 +222,14 @@ mod tests {
             ],
         };
 
-        let nodes = slides(&archive).unwrap();
+        let nodes = slides(&archive)?;
 
         assert_eq!(first_drawables(&nodes), vec![10, 11]);
+        Ok(())
     }
 
     #[test]
-    fn slides_skips_hidden_slides() {
+    fn test_slides_skips_hidden_slides() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive {
             messages: vec![
                 show(flat_tree(&[20, 21])),
@@ -241,11 +240,12 @@ mod tests {
             ],
         };
 
-        assert_eq!(first_drawables(&slides(&archive).unwrap()), vec![11]);
+        assert_eq!(first_drawables(&slides(&archive)?), vec![11]);
+        Ok(())
     }
 
     #[test]
-    fn slides_walks_an_older_root_node_tree_depth_first() {
+    fn test_slides_walks_an_older_root_node_tree_depth_first() -> Result<(), Box<dyn std::error::Error>> {
         let root = schema::kn::SlideNodeArchive {
             children: vec![reference(20), reference(22)],
             ..Default::default()
@@ -263,20 +263,22 @@ mod tests {
             ],
         };
 
-        assert_eq!(first_drawables(&slides(&archive).unwrap()), vec![10, 11, 12]);
+        assert_eq!(first_drawables(&slides(&archive)?), vec![10, 11, 12]);
+        Ok(())
     }
 
     #[test]
-    fn slides_is_schema_unrecognized_without_a_show_archive() {
+    fn test_slides_is_schema_unrecognized_without_a_show_archive() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive {
             messages: vec![message(30, SLIDE_ARCHIVE_MESSAGE_TYPE, &slide_with_drawable(10))],
         };
 
         assert!(matches!(slides(&archive), Err(PipelineError::KeynoteSchemaUnrecognized(_))));
+        Ok(())
     }
 
     #[test]
-    fn slides_extracts_note_ref_and_build_chunks() {
+    fn test_slides_extracts_note_ref_and_build_chunks() -> Result<(), Box<dyn std::error::Error>> {
         let slide = schema::kn::SlideArchive {
             note: Some(reference(40)),
             build_chunks: vec![schema::kn::BuildChunkArchive {
@@ -294,15 +296,16 @@ mod tests {
             ],
         };
 
-        let nodes = slides(&archive).unwrap();
+        let nodes = slides(&archive)?;
 
         assert_eq!(nodes[0].note_ref, Some(40));
         assert_eq!(nodes[0].build_chunks[0].build_ref, 50);
         assert_eq!(nodes[0].build_chunks[0].index, 2);
+        Ok(())
     }
 
     #[test]
-    fn slides_reads_keynote_14_standalone_build_chunks_in_play_order() {
+    fn test_slides_reads_keynote_14_standalone_build_chunks_in_play_order() -> Result<(), Box<dyn std::error::Error>> {
         let chunk = |build: u64, automatic: bool| schema::kn::BuildChunkArchive {
             build: reference(build),
             automatic: Some(automatic),
@@ -326,14 +329,15 @@ mod tests {
             ],
         };
 
-        let nodes = slides(&archive).unwrap();
+        let nodes = slides(&archive)?;
 
         let got: Vec<_> = nodes[0].build_chunks.iter().map(|c| (c.build_ref, c.index)).collect();
         assert_eq!(got, vec![(51, 1), (52, 1), (53, 2)]);
+        Ok(())
     }
 
     #[test]
-    fn resolve_note_text_follows_the_note_archive_to_its_storage() {
+    fn test_resolve_note_text_follows_the_note_archive_to_its_storage() -> Result<(), Box<dyn std::error::Error>> {
         let note = schema::kn::NoteArchive { contained_storage: reference(21) };
         let storage = schema::tswp::StorageArchive {
             text: vec!["тезисы\nвторая строка".to_string()],
@@ -347,10 +351,11 @@ mod tests {
         };
 
         assert_eq!(resolve_note_text(&archive, Some(20)), Some("тезисы\nвторая строка".to_string()));
+        Ok(())
     }
 
     #[test]
-    fn resolve_note_text_is_none_for_an_empty_note() {
+    fn test_resolve_note_text_is_none_for_an_empty_note() -> Result<(), Box<dyn std::error::Error>> {
         let note = schema::kn::NoteArchive { contained_storage: reference(21) };
         let archive = Archive {
             messages: vec![
@@ -360,16 +365,18 @@ mod tests {
         };
 
         assert_eq!(resolve_note_text(&archive, Some(20)), None);
+        Ok(())
     }
 
     #[test]
-    fn resolve_note_text_is_none_when_there_is_no_note_ref() {
+    fn test_resolve_note_text_is_none_when_there_is_no_note_ref() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive { messages: vec![] };
         assert_eq!(resolve_note_text(&archive, None), None);
+        Ok(())
     }
 
     #[test]
-    fn resolve_note_text_is_none_when_identifier_is_not_found() {
+    fn test_resolve_note_text_is_none_when_identifier_is_not_found() -> Result<(), Box<dyn std::error::Error>> {
         let archive = Archive {
             messages: vec![RawMessage {
                 identifier: 99,
@@ -379,5 +386,6 @@ mod tests {
         };
 
         assert_eq!(resolve_note_text(&archive, Some(20)), None);
+        Ok(())
     }
 }
