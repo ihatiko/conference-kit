@@ -46,6 +46,8 @@ tauri-plugin-wdio-webdriver = { version = "1", optional = true }
 tauri-plugin-wdio = { version = "1", optional = true }
 resvg = "0.48"
 usvg = "0.48"
+# usvg's own shaper, already built: measures text for line wrapping.
+harfrust = "0.12"
 
 [features]
 wdio-e2e = ["dep:tauri-plugin-wdio-webdriver", "dep:tauri-plugin-wdio"]

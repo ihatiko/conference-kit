@@ -4252,6 +4252,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "charming",
+ "harfrust",
  "image",
  "pdfium-render",
  "pptx2html-core",

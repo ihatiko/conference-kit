@@ -1,3 +1,4 @@
+use super::rasterize;
 use super::shapes::{css_color, SvgFragment};
 use crate::pipeline::keynote_native::schema;
 
@@ -77,7 +78,9 @@ pub fn split_into_runs<'a>(
             })
             .unwrap_or_default()
     };
-    let para = entries(para);
+    // A paragraph entry with no style keeps the previous paragraph's (a
+    // character entry with none drops back to the paragraph style).
+    let para: Vec<_> = entries(para).into_iter().filter(|(_, style)| style.is_some()).collect();
     let chars = entries(chars);
     // The style in force at `at`: the last entry starting at or before it.
     let style_at = |table: &[(usize, Option<u64>)], at: usize| {
@@ -107,6 +110,16 @@ pub enum Align {
 }
 
 impl Align {
+    /// iWork's vertical alignment (text frames and table cells alike):
+    /// 0 top, 1 middle, 2 bottom; justified (3) starts at the top.
+    pub fn from_vertical(alignment: Option<i32>) -> Self {
+        match alignment {
+            Some(1) => Align::Middle,
+            Some(2) => Align::End,
+            _ => Align::Start,
+        }
+    }
+
     /// iWork's paragraph alignment, AppKit's numbering: 0 left, 1 right,
     /// 2 center; justified (3) and natural (4) start at the left edge.
     pub fn from_paragraph(alignment: Option<i32>) -> Self {
@@ -134,29 +147,82 @@ pub struct RunStyle {
     pub align: Align,
 }
 
+/// Width of a piece of text in a character style — `font_width` for real
+/// fonts, a stand-in in tests.
+pub type Measure<'m> = &'m dyn Fn(&str, Option<&schema::tswp::CharacterStylePropertiesArchive>) -> f32;
+
+/// `rasterize::text_width` for a character style, defaults filled in the
+/// way `style_attrs` leaves them to resvg.
+pub fn font_width(text: &str, style: Option<&schema::tswp::CharacterStylePropertiesArchive>) -> f32 {
+    rasterize::text_width(
+        text,
+        style.and_then(|s| s.font_name.as_deref()),
+        style.and_then(|s| s.bold) == Some(true),
+        style.and_then(|s| s.italic) == Some(true),
+        style.and_then(|s| s.font_size).unwrap_or(DEFAULT_FONT_SIZE),
+    )
+}
+
 /// Lays runs out as lines inside `area`: a new line at each paragraph break
-/// (`\n`) or line break (U+2028), each line as tall as its largest font and
-/// aligned as its first run's paragraph says.
-/// shortcut: no word wrapping — upgrade when a real deck shows text
-/// overflowing its box.
-pub fn render_text_block(runs: &[StyledRun], resolve: impl Fn(&StyledRun) -> RunStyle, area: &TextBox) -> SvgFragment {
-    struct Line<'a> {
+/// (`\n`) or line break (U+2028), and wherever the next word would not fit
+/// the area's width (a zero width means the box grows with its text, so
+/// nothing wraps). Each line is as tall as its largest font and aligned as
+/// its first run's paragraph says.
+/// shortcut: a word wider than the box stays whole and overflows; Keynote
+/// breaks it between letters — do that when a deck shows one.
+pub fn render_text_block(
+    runs: &[StyledRun],
+    resolve: impl Fn(&StyledRun) -> RunStyle,
+    area: &TextBox,
+    measure: Measure,
+) -> SvgFragment {
+    struct Line {
         align: Option<Align>,
-        pieces: Vec<(&'a str, Option<schema::tswp::CharacterStylePropertiesArchive>)>,
+        /// Text and the index of its style in `styles`.
+        pieces: Vec<(String, usize)>,
+        width: f32,
     }
-    let mut lines = vec![Line { align: None, pieces: Vec::new() }];
-    for run in runs {
-        let style = resolve(run);
-        for (i, piece) in run.text.split(['\n', '\u{2028}']).enumerate() {
-            if i > 0 {
-                lines.push(Line { align: None, pieces: Vec::new() });
-            }
-            let line = lines.last_mut().unwrap();
-            line.align.get_or_insert(style.align);
-            if !piece.is_empty() {
-                line.pieces.push((piece, style.chars.clone()));
+    impl Line {
+        fn push(&mut self, text: &str, style: usize) {
+            match self.pieces.last_mut() {
+                Some((last, s)) if *s == style => last.push_str(text),
+                _ => self.pieces.push((text.to_owned(), style)),
             }
         }
+    }
+    let styles: Vec<RunStyle> = runs.iter().map(&resolve).collect();
+    let new_line = |align| Line { align, pieces: Vec::new(), width: 0.0 };
+    let mut lines = vec![new_line(None)];
+    for (index, (run, style)) in runs.iter().zip(&styles).enumerate() {
+        let chars = style.chars.as_ref();
+        for (i, piece) in run.text.split(['\n', '\u{2028}']).enumerate() {
+            if i > 0 {
+                lines.push(new_line(None));
+            }
+            let align = *lines.last_mut().unwrap().align.get_or_insert(style.align);
+            for word in piece.split_inclusive(' ') {
+                let bare = word.trim_end_matches(' ');
+                let bare_width = measure(bare, chars);
+                let line = lines.last_mut().unwrap();
+                // Breaks only after a space, so a word whose style changes
+                // midway stays whole; trailing spaces may hang past the edge.
+                let after_space = line.pieces.last().is_some_and(|(text, _)| text.ends_with(' '));
+                if area.width > 0.0 && !bare.is_empty() && after_space && line.width + bare_width > area.width {
+                    lines.push(new_line(Some(align)));
+                }
+                let line = lines.last_mut().unwrap();
+                line.push(word, index);
+                line.width += bare_width + measure(&word[bare.len()..], chars);
+            }
+        }
+    }
+    // A wrapped line's trailing space would shift a centered or
+    // right-aligned line off its anchor.
+    for line in &mut lines {
+        if let Some((last, _)) = line.pieces.last_mut() {
+            last.truncate(last.trim_end_matches(' ').len());
+        }
+        line.pieces.retain(|(text, _)| !text.is_empty());
     }
 
     let mut last_size = DEFAULT_FONT_SIZE;
@@ -166,7 +232,7 @@ pub fn render_text_block(runs: &[StyledRun], resolve: impl Fn(&StyledRun) -> Run
             last_size = line
                 .pieces
                 .iter()
-                .filter_map(|(_, s)| s.as_ref()?.font_size)
+                .filter_map(|(_, s)| styles[*s].chars.as_ref()?.font_size)
                 .fold(None, |max: Option<f32>, s| Some(max.map_or(s, |m| m.max(s))))
                 .unwrap_or(last_size);
             last_size
@@ -189,7 +255,7 @@ pub fn render_text_block(runs: &[StyledRun], resolve: impl Fn(&StyledRun) -> Run
         };
         for (i, (piece, style)) in line.pieces.iter().enumerate() {
             let position = if i == 0 { format!(r#" x="{x}" y="{baseline}"{anchor}"#) } else { String::new() };
-            let attrs = style_attrs(style.as_ref());
+            let attrs = style_attrs(styles[*style].chars.as_ref());
             body.push_str(&format!("<tspan{position}{attrs}>{}</tspan>", escape_xml(piece)));
         }
         line_top += size * LINE_HEIGHT;
@@ -215,6 +281,20 @@ mod tests {
 
     fn top_left(x: f32, y: f32) -> TextBox {
         TextBox { x, y, width: 0.0, height: 0.0, valign: Align::Start }
+    }
+
+    /// Every character, space included, 1pt wide.
+    fn one_per_char(text: &str, _: Option<&schema::tswp::CharacterStylePropertiesArchive>) -> f32 {
+        text.chars().count() as f32
+    }
+
+    /// Each line's text: a line starts at a positioned `<tspan x=…>` and runs
+    /// through its unpositioned ones.
+    fn line_texts(svg: &str) -> Vec<String> {
+        svg.split("<tspan x=")
+            .skip(1)
+            .map(|line| line.split('<').map(|part| part.split_once('>').map_or("", |(_, text)| text)).collect())
+            .collect()
     }
 
     fn sized(size: f32) -> schema::tswp::CharacterStylePropertiesArchive {
@@ -247,6 +327,16 @@ mod tests {
     }
 
     #[test]
+    fn split_into_runs_keeps_the_paragraph_style_through_an_entry_without_one() {
+        let mut para = table(&[(0, 1), (4, 0)]);
+        para.entries[1].object = None;
+
+        let runs = split_into_runs("abc\ndef", Some(&para), None);
+
+        assert!(runs.iter().all(|r| r.para_ref == Some(1)), "{:?}", runs.iter().map(|r| r.para_ref).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn split_into_runs_counts_character_index_in_utf16_units() {
         // "😀" is 2 UTF-16 units: offset 5 falls right after it.
         let runs = split_into_runs("Hi 😀 there", None, Some(&table(&[(0, 1), (5, 2)])));
@@ -270,6 +360,7 @@ mod tests {
             &runs,
             |r| RunStyle { chars: Some(sized(if r.para_ref == Some(1) { 40.0 } else { 20.0 })), ..Default::default() },
             &top_left(10.0, 0.0),
+            &one_per_char,
         );
 
         assert!(fragment.0.contains(r#"<tspan x="10" y="36" font-size="40">Заголовок</tspan>"#), "{}", fragment.0);
@@ -288,6 +379,7 @@ mod tests {
                 RunStyle { chars: Some(style), ..Default::default() }
             },
             &top_left(0.0, 0.0),
+            &one_per_char,
         );
 
         assert!(fragment.0.contains(r#"<tspan x="0" y="9" font-size="10">обычный </tspan>"#), "{}", fragment.0);
@@ -308,7 +400,7 @@ mod tests {
     fn render_text_block_escapes_xml_special_characters() {
         let runs = split_into_runs("A & B < C", None, None);
 
-        assert!(render_text_block(&runs, |_| RunStyle::default(), &top_left(0.0, 0.0)).0.contains("A &amp; B &lt; C"));
+        assert!(render_text_block(&runs, |_| RunStyle::default(), &top_left(0.0, 0.0), &one_per_char).0.contains("A &amp; B &lt; C"));
     }
 
     #[test]
@@ -320,10 +412,81 @@ mod tests {
             &runs,
             |_| RunStyle { chars: Some(sized(10.0)), align: Align::Middle },
             &area,
+            &one_per_char,
         );
 
         // one 12pt-tall line centred in 50: top 19, baseline 19 + 9
         assert!(fragment.0.contains(r#"x="50" y="28" text-anchor="middle""#), "{}", fragment.0);
+    }
+
+    #[test]
+    fn render_text_block_wraps_at_the_last_space_that_fits() {
+        let runs = split_into_runs("один два три\nчетыре", None, None);
+        let area = TextBox { width: 9.0, ..top_left(0.0, 0.0) };
+
+        let fragment = render_text_block(&runs, |_| RunStyle::default(), &area, &one_per_char);
+
+        // "один два" is 8 wide and fits; "три" would make it 12
+        assert_eq!(line_texts(&fragment.0), ["один два", "три", "четыре"]);
+    }
+
+    #[test]
+    fn render_text_block_does_not_break_a_word_where_its_style_changes() {
+        let runs = split_into_runs("ab cdef gh", None, Some(&table(&[(0, 1), (5, 2)])));
+        let area = TextBox { width: 7.0, ..top_left(0.0, 0.0) };
+
+        let fragment = render_text_block(&runs, |_| RunStyle::default(), &area, &one_per_char);
+
+        // "ab cd" + "ef" is 7 wide; breaking at the style change would split "cdef"
+        assert_eq!(line_texts(&fragment.0), ["ab cdef", "gh"]);
+    }
+
+    #[test]
+    fn render_text_block_keeps_a_word_wider_than_the_box_whole() {
+        let runs = split_into_runs("а длиннющее б", None, None);
+        let area = TextBox { width: 3.0, ..top_left(0.0, 0.0) };
+
+        let fragment = render_text_block(&runs, |_| RunStyle::default(), &area, &one_per_char);
+
+        assert_eq!(line_texts(&fragment.0), ["а", "длиннющее", "б"]);
+    }
+
+    #[test]
+    fn render_text_block_does_not_wrap_a_box_that_grows_with_its_text() {
+        let runs = split_into_runs("один два три", None, None);
+
+        let fragment = render_text_block(&runs, |_| RunStyle::default(), &top_left(0.0, 0.0), &one_per_char);
+
+        assert_eq!(line_texts(&fragment.0), ["один два три"]);
+    }
+
+    #[test]
+    fn render_text_block_centers_a_wrapped_line_without_its_trailing_space() {
+        let runs = split_into_runs("ab cd", None, None);
+        let area = TextBox { width: 3.0, ..top_left(0.0, 0.0) };
+
+        let fragment = render_text_block(&runs, |_| RunStyle { align: Align::Middle, ..Default::default() }, &area, &one_per_char);
+
+        assert_eq!(line_texts(&fragment.0), ["ab", "cd"]);
+    }
+
+    #[test]
+    fn render_text_block_measures_each_word_in_its_own_style() {
+        // "ab " at 1pt/char and "cd" at 10pt/char: 3 + 20 > 10, so cd wraps.
+        let runs = split_into_runs("ab cd", None, Some(&table(&[(0, 1), (3, 2)])));
+        let area = TextBox { width: 10.0, ..top_left(0.0, 0.0) };
+        let wide = |t: &str, s: Option<&schema::tswp::CharacterStylePropertiesArchive>| {
+            t.chars().count() as f32 * s.and_then(|s| s.font_size).unwrap_or(1.0)
+        };
+
+        let fragment = render_text_block(
+            &runs,
+            |r| RunStyle { chars: (r.char_ref == Some(2)).then(|| sized(10.0)), ..Default::default() },
+            &area,
+            &wide,
+        );
+
+        assert_eq!(line_texts(&fragment.0), ["ab", "cd"]);
     }
 
     #[test]

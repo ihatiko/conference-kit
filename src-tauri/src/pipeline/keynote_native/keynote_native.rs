@@ -2,7 +2,7 @@ use super::archive::{self, Archive, RawMessage};
 use super::render::images::render_image;
 use super::render::shapes::{render_shape, SvgFragment};
 use super::render::svg_doc::{assemble_svg, ConversionWarning};
-use super::render::text::{render_text_block, split_into_runs, Align, RunStyle, StyledRun, TextBox};
+use super::render::text::{font_width, render_text_block, split_into_runs, Align, RunStyle, StyledRun, TextBox};
 use super::render::{builds, charts, rasterize, tables};
 use super::{schema, slide_tree};
 use schema::tsch::generated;
@@ -130,8 +130,9 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
     for node in &nodes {
         let frame_sets = builds::frames(&archive, node);
         let mut base64_pngs = Vec::with_capacity(frame_sets.len());
+        let background = renderer.background(node)?;
         for visible in &frame_sets {
-            let mut fragments = vec![Ok(renderer.background(node))];
+            let mut fragments = vec![Ok(background.clone())];
             fragments.extend(renderer.frame_fragments(node, visible)?);
             // The SVG stays in the slide's own layout points; rasterize()
             // scales it to the output resolution.
@@ -310,7 +311,7 @@ impl<'a> Renderer<'a> {
                 "drawable {id} is not a decodable TSD.ShapeArchive"
             ))
         })?;
-        Ok(self.shape_fragment(&shape))
+        self.shape_fragment(&shape)
     }
 
     /// A texted shape is a `TSD.ShapeArchive` plus a `TSWP.StorageArchive`,
@@ -322,7 +323,7 @@ impl<'a> Renderer<'a> {
         info: &schema::tswp::ShapeInfoArchive,
         out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
     ) -> Result<(), PipelineError> {
-        out.push(Ok(self.shape_fragment(&info.super_)));
+        out.push(Ok(self.shape_fragment(&info.super_)?));
 
         let Some(storage_ref) = info.contained_storage else { return Ok(()) };
         let storage = self
@@ -334,7 +335,12 @@ impl<'a> Renderer<'a> {
                 ))
             })?;
         if let Some(fragment) = self.text_fragment(&info.super_, &storage) {
-            out.push(Ok(fragment));
+            // A see-through shape fades its text with it.
+            let opacity = info.super_.style.as_ref().and_then(|r| self.shape_style(r.identifier)?.opacity);
+            out.push(Ok(match opacity.filter(|o| *o < 1.0) {
+                Some(o) => SvgFragment(format!(r#"<g opacity="{o}">{}</g>"#, fragment.0)),
+                None => fragment,
+            }));
         }
         Ok(())
     }
@@ -360,8 +366,19 @@ impl<'a> Renderer<'a> {
             storage.table_para_style.as_ref(),
             storage.table_char_style.as_ref(),
         );
-        let area = TextBox { x, y, width, height, valign: Align::Start };
-        Some(render_text_block(&runs, |run| self.run_style(run), &area))
+        // The text sits inside the frame minus its style's padding, placed
+        // vertically as the style says.
+        let layout = shape.style.as_ref().and_then(|r| self.text_layout(r.identifier)).unwrap_or_default();
+        let padding = layout.padding.unwrap_or_default();
+        let (left, top) = (padding.left.unwrap_or(0.0), padding.top.unwrap_or(0.0));
+        let area = TextBox {
+            x: x + left,
+            y: y + top,
+            width: (width - left - padding.right.unwrap_or(0.0)).max(0.0),
+            height: height - top - padding.bottom.unwrap_or(0.0),
+            valign: Align::from_vertical(layout.vertical_alignment),
+        };
+        Some(render_text_block(&runs, |run| self.run_style(run), &area, &font_width))
     }
 
     /// A run's character style is its paragraph style's character
@@ -410,6 +427,11 @@ impl<'a> Renderer<'a> {
         id: u64,
         step: impl Fn(&RawMessage) -> Option<(Option<u64>, Option<P>)>,
     ) -> Option<P> {
+        merged(self.style_chain(id, step).into_iter().rev())
+    }
+
+    /// One style's properties and its ancestors', nearest first.
+    fn style_chain<P>(&self, id: u64, step: impl Fn(&RawMessage) -> Option<(Option<u64>, Option<P>)>) -> Vec<Option<P>> {
         let mut chain = Vec::new();
         let mut next = Some(id);
         while let Some(id) = next.take() {
@@ -420,14 +442,33 @@ impl<'a> Renderer<'a> {
             chain.push(props);
             next = parent;
         }
-        chain.reverse();
-        merged(chain)
+        chain
+    }
+
+    /// A text shape's frame layout — padding, vertical alignment — through
+    /// its `TSWP.ShapeStyleArchive` chain. A plain `TSD` shape style has none.
+    /// Padding is taken whole from the nearest style that sets it: an empty
+    /// one means zero insets, not the parent's.
+    fn text_layout(&self, id: u64) -> Option<schema::tswp::ShapeStylePropertiesArchive> {
+        let chain = self.style_chain(id, |m| {
+            if m.message_type != message_type::TSWP_SHAPE_STYLE {
+                return None;
+            }
+            let style = schema::tswp::ShapeStyleArchive::decode(m.payload.as_slice()).ok()?;
+            Some((style.super_.super_.parent.map(|r| r.identifier), style.shape_properties))
+        });
+        let padding = chain.iter().flatten().find_map(|p| p.padding);
+        let mut layout = merged(chain.into_iter().rev())?;
+        layout.padding = padding;
+        Some(layout)
     }
 
     /// A shape's fill and stroke, whichever of the two shape style archives
-    /// its style reference points at.
+    /// its style reference points at. A fill or stroke a style sets
+    /// replaces the inherited one whole — an empty fill means "no fill", not
+    /// "the parent's colour" — so those two are not merged field by field.
     fn shape_style(&self, id: u64) -> Option<schema::tsd::ShapeStylePropertiesArchive> {
-        self.inherited(id, |m| {
+        let chain = self.style_chain(id, |m| {
             let style = match m.message_type {
                 message_type::TSWP_SHAPE_STYLE => {
                     schema::tswp::ShapeStyleArchive::decode(m.payload.as_slice()).ok()?.super_
@@ -438,18 +479,27 @@ impl<'a> Renderer<'a> {
                 _ => return None,
             };
             Some((style.super_.parent.map(|r| r.identifier), style.shape_properties))
-        })
+        });
+        let fill = chain.iter().flatten().find_map(|p| p.fill.clone());
+        let stroke = chain.iter().flatten().find_map(|p| p.stroke.clone());
+        let mut props = merged(chain.into_iter().rev())?;
+        (props.fill, props.stroke) = (fill, stroke);
+        Some(props)
     }
 
     /// The slide's background as a full-slide rectangle; white, Keynote's
     /// own default, when the slide style chain sets no fill.
-    fn background(&self, node: &slide_tree::SlideNode) -> SvgFragment {
+    fn background(&self, node: &slide_tree::SlideNode) -> Result<SvgFragment, PipelineError> {
+        // Nearest fill whole, as for shapes: a picture background must not
+        // pick up a parent's colour.
         let fill = self
-            .inherited(node.style_ref, |m| {
+            .style_chain(node.style_ref, |m| {
                 let s = schema::kn::SlideStyleArchive::decode(m.payload.as_slice()).ok()?;
                 Some((s.super_.parent.map(|r| r.identifier), s.slide_properties))
             })
-            .and_then(|p| p.fill);
+            .into_iter()
+            .flatten()
+            .find_map(|p| p.fill);
         let white = schema::tsd::FillArchive {
             color: Some(schema::tsp::Color {
                 model: schema::tsp::color::ColorModel::Rgb as i32,
@@ -467,17 +517,25 @@ impl<'a> Renderer<'a> {
             size: Some(schema::tsp::Size { width, height }),
             ..Default::default()
         };
-        render_shape(&canvas, Some(fill.as_ref().unwrap_or(&white)), None)
+        let base = render_shape(&canvas, Some(fill.as_ref().unwrap_or(&white)), None, None);
+        let picture = self.image_fill("slide background", fill.as_ref(), Some(&canvas))?;
+        Ok(SvgFragment(base.0 + &picture.map_or_else(String::new, |p| p.0)))
     }
 
-    fn shape_fragment(&self, shape: &schema::tsd::ShapeArchive) -> SvgFragment {
+    /// The shape's rectangle; an image fill's picture goes in its frame,
+    /// under the rectangle's stroke.
+    fn shape_fragment(&self, shape: &schema::tsd::ShapeArchive) -> Result<SvgFragment, PipelineError> {
         let style = shape.style.as_ref().and_then(|r| self.shape_style(r.identifier));
+        let fill = style.as_ref().and_then(|s| s.fill.as_ref());
         let default_geometry = schema::tsd::GeometryArchive::default();
-        render_shape(
+        let rect = render_shape(
             shape.super_.geometry.as_ref().unwrap_or(&default_geometry),
-            style.as_ref().and_then(|s| s.fill.as_ref()),
+            fill,
             style.as_ref().and_then(|s| s.stroke.as_ref()),
-        )
+            style.as_ref().and_then(|s| s.opacity).filter(|o| *o < 1.0),
+        );
+        let picture = self.image_fill("shape image fill", fill, shape.super_.geometry.as_ref())?;
+        Ok(SvgFragment(picture.map_or_else(String::new, |p| p.0) + &rect.0))
     }
 
     fn render_image_drawable(&self, id: u64) -> Result<SvgFragment, PipelineError> {
@@ -489,10 +547,18 @@ impl<'a> Renderer<'a> {
         let data = image.data.ok_or_else(|| {
             PipelineError::KeynoteRenderFailed(format!("image {id} has no data reference"))
         })?;
-        let file_name = self.data_files.get(&data.identifier).ok_or_else(|| {
+        let (bytes, mime) = self.data_bytes(&format!("image {id}"), data.identifier)?;
+
+        let (x, y, w, h) = geometry_box(image.super_.geometry.as_ref());
+        Ok(render_image(&bytes, &mime, x, y, w, h, "none"))
+    }
+
+    /// The bytes and MIME type of a `TSP.DataReference`'s file, for error
+    /// messages named after `owner`.
+    fn data_bytes(&self, owner: &str, data_id: u64) -> Result<(Vec<u8>, String), PipelineError> {
+        let file_name = self.data_files.get(&data_id).ok_or_else(|| {
             PipelineError::KeynoteRenderFailed(format!(
-                "image {id} references data {} which TSP.PackageMetadata does not list",
-                data.identifier
+                "{owner} references data {data_id} which TSP.PackageMetadata does not list"
             ))
         })?;
         // Propagates: a picture the deck says is there but that we cannot
@@ -509,17 +575,31 @@ impl<'a> Renderer<'a> {
         // ponytail: reopens the .key zip once per image. Fine for a deck's
         // worth of pictures; hoist the zip handle into `Renderer` if a real
         // fixture shows the reopen cost mattering.
-        let (bytes, mime) =
-            archive::resolve_data_reference(self.key_path, &format!("Data/{file_name}")).map_err(
-                |e| {
-                    PipelineError::KeynoteRenderFailed(format!(
-                        "image {id} data could not be read: {e}"
-                    ))
-                },
-            )?;
+        archive::resolve_data_reference(self.key_path, &format!("Data/{file_name}"))
+            .map_err(|e| PipelineError::KeynoteRenderFailed(format!("{owner} data could not be read: {e}")))
+    }
 
-        let (x, y, w, h) = geometry_box(image.super_.geometry.as_ref());
-        Ok(render_image(&bytes, &mime, x, y, w, h))
+    /// The picture of an image fill, laid into `geometry`'s frame by the
+    /// fill's technique; `None` when the fill is not a picture.
+    /// shortcut: Tile and NaturalSize draw as ScaleToFill, `tint` and the
+    /// frame's rotation are not applied — add them when a deck shows one.
+    fn image_fill(
+        &self,
+        owner: &str,
+        fill: Option<&schema::tsd::FillArchive>,
+        geometry: Option<&schema::tsd::GeometryArchive>,
+    ) -> Result<Option<SvgFragment>, PipelineError> {
+        use schema::tsd::image_fill_archive::ImageFillTechnique;
+        let Some(image) = fill.and_then(|f| f.image.as_ref()) else { return Ok(None) };
+        let Some(data) = &image.imagedata else { return Ok(None) };
+        let (bytes, mime) = self.data_bytes(owner, data.identifier)?;
+        let fit = match image.technique.and_then(|t| ImageFillTechnique::try_from(t).ok()) {
+            Some(ImageFillTechnique::Stretch) => "none",
+            Some(ImageFillTechnique::ScaleToFit) => "xMidYMid meet",
+            _ => "xMidYMid slice",
+        };
+        let (x, y, w, h) = geometry_box(geometry);
+        Ok(Some(render_image(&bytes, &mime, x, y, w, h, fit)))
     }
 
     /// A table as one fill rectangle and one text block per cell. Cell
@@ -620,7 +700,7 @@ impl<'a> Renderer<'a> {
                     size: Some(schema::tsp::Size { width, height }),
                     ..Default::default()
                 };
-                out.push(Ok(render_shape(&area, cell_props.cell_fill.as_ref(), None)));
+                out.push(Ok(render_shape(&area, cell_props.cell_fill.as_ref(), None, None)));
 
                 let text = match cell.map(|c| &c.value) {
                     Some(tables::CellValue::Text(key)) => {
@@ -643,17 +723,14 @@ impl<'a> Renderer<'a> {
                     y: top + pad_top,
                     width: width - pad_left - padding.right.unwrap_or(0.0),
                     height: height - pad_top - padding.bottom.unwrap_or(0.0),
-                    valign: match cell_props.vertical_alignment {
-                        Some(1) => Align::Middle,
-                        Some(2) => Align::End,
-                        _ => Align::Start,
-                    },
+                    valign: Align::from_vertical(cell_props.vertical_alignment),
                 };
                 let runs = split_into_runs(&text, None, None);
                 out.push(Ok(render_text_block(
                     &runs,
                     |_| self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None }),
                     &text_area,
+                    &font_width,
                 )));
             }
         }
@@ -758,7 +835,7 @@ impl<'a> Renderer<'a> {
         // and could not draw is a real failure. Turning it into a warning
         // would report the deck as converted with the chart just missing.
         let png = chart_render::render_chart_png(&spec, (full_w * k).round() as u32, (full_h * k).round() as u32)?;
-        Ok(render_image(&png, "image/png", x - left, y - top, full_w, full_h))
+        Ok(render_image(&png, "image/png", x - left, y - top, full_w, full_h, "none"))
     }
 }
 
@@ -1168,6 +1245,26 @@ mod tests {
 
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(svg.contains(">Заголовок<"), "title missing from {svg}");
+    }
+
+    #[test]
+    fn an_empty_fill_in_a_shapes_own_style_overrides_the_parents_colour() {
+        let unfilled = schema::tsd::ShapeStyleArchive {
+            super_: schema::tss::StyleArchive { parent: Some(reference(40)), ..Default::default() },
+            shape_properties: Some(schema::tsd::ShapeStylePropertiesArchive {
+                fill: Some(schema::tsd::FillArchive::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut stream = deck(&slide_with(&[10]));
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(1.0, 0.0, 5.0, 5.0, 41))));
+        stream.extend(envelope(40, message_type::TSD_SHAPE_STYLE, &encoded(&red_shape_style())));
+        stream.extend(envelope(41, message_type::TSD_SHAPE_STYLE, &encoded(&unfilled)));
+
+        let (svg, _) = first_slide_svg(&stream);
+
+        assert!(svg.contains(r#"<rect x="1" y="0" width="5" height="5" fill="none""#), "{svg}");
     }
 
     #[test]

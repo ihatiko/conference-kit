@@ -1,5 +1,6 @@
 use crate::pipeline::PipelineError;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// `load_system_fonts()` walks and parses every font file installed on the
 /// machine — hundreds of milliseconds on a normal macOS install. A deck is
@@ -65,6 +66,57 @@ pub fn font_family(postscript_name: &str) -> Option<String> {
     family_of(&system_fontdb(), postscript_name)
 }
 
+/// Width of `text` set in `size` pt, shaped (kerning included) by the same
+/// shaper and in the face `select_font` picks for that PostScript name,
+/// weight and style — so lines wrap where resvg will actually draw them. A
+/// glyph the face lacks (resvg falls back to another font for it) counts as
+/// half an em.
+pub fn text_width(text: &str, postscript_name: Option<&str>, bold: bool, italic: bool, size: f32) -> f32 {
+    use usvg::fontdb::{Family, Query, Stretch, Style, Weight};
+
+    let fontdb = system_fontdb();
+    let family = postscript_name.and_then(|name| family_of(&fontdb, name));
+    let id = fontdb.query(&Query {
+        families: &[family.as_deref().map_or(Family::SansSerif, Family::Name)],
+        weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+        stretch: Stretch::Normal,
+        style: if italic { Style::Italic } else { Style::Normal },
+    });
+    let half_em = size / 2.0;
+    let unshaped = || text.chars().count() as f32 * half_em;
+    let Some((data, index)) = id.and_then(|id| face_data(&fontdb, id)) else { return unshaped() };
+    let Ok(font) = harfrust::FontRef::from_index(&data, index) else { return unshaped() };
+    let shaper_data = harfrust::ShaperData::new(&font);
+    let shaper = shaper_data.shaper(&font).build();
+    let mut buffer = harfrust::UnicodeBuffer::new();
+    buffer.push_str(text);
+    buffer.guess_segment_properties();
+    let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
+    let scale = size / shaper.units_per_em() as f32;
+    shaped
+        .glyph_infos()
+        .iter()
+        .zip(shaped.glyph_positions())
+        .map(|(info, position)| if info.glyph_id == 0 { half_em } else { position.x_advance as f32 * scale })
+        .sum()
+}
+
+/// A face's file bytes, read once per process: fontdb reads system fonts
+/// from disk on every access, and wrapping measures every word.
+/// A font file's bytes and the face's index inside it.
+type FaceData = (Arc<Vec<u8>>, u32);
+
+fn face_data(fontdb: &usvg::fontdb::Database, id: usvg::fontdb::ID) -> Option<FaceData> {
+    static FACES: OnceLock<Mutex<HashMap<usvg::fontdb::ID, FaceData>>> = OnceLock::new();
+    let mut faces = FACES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(face) = faces.get(&id) {
+        return Some(face.clone());
+    }
+    let face = fontdb.with_face_data(id, |data, index| (Arc::new(data.to_vec()), index))?;
+    faces.insert(id, face.clone());
+    Some(face)
+}
+
 fn safe_scale(target_px: f32, document_units: f32) -> f32 {
     if document_units > 0.0 { target_px / document_units } else { 1.0 }
 }
@@ -110,6 +162,17 @@ pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, Pipeline
 mod tests {
     use super::*;
     use image::ImageDecoder;
+
+    #[test]
+    fn text_width_grows_with_the_text_and_the_size() {
+        let width = |text, size| text_width(text, Some("Helvetica"), false, false, size);
+
+        assert_eq!(width("", 20.0), 0.0);
+        assert!(width("ab", 20.0) > width("a", 20.0));
+        assert!((width("Диск", 40.0) - 2.0 * width("Диск", 20.0)).abs() < 0.01);
+        let neue = |bold| text_width("abc", Some("HelveticaNeue"), bold, false, 20.0);
+        assert!(neue(true) > neue(false), "bold must pick the wider bold face");
+    }
 
     #[test]
     fn rasterize_produces_a_png_of_the_requested_dimensions() {
