@@ -35,6 +35,7 @@ pub enum CellValue {
 }
 
 #[derive(Debug, PartialEq)]
+#[allow(clippy::struct_field_names, reason = "`cell_style` pairs with `text_style`: Keynote's two style keys of a cell")]
 pub struct Cell {
     pub value: CellValue,
     /// Keys into the table's style `TableDataList`.
@@ -72,24 +73,25 @@ pub fn parse_cell(bytes: &[u8]) -> Option<Cell> {
         at += len;
         Some(Some(field))
     };
-    let u32_le = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
-    let f64_le = |b: &[u8]| f64::from_le_bytes(b.try_into().unwrap());
+    // `take` hands back exactly `len` bytes, so these conversions always succeed.
+    let u32_le = |b: &[u8]| Some(u32::from_le_bytes(b.try_into().ok()?));
+    let f64_le = |b: &[u8]| Some(f64::from_le_bytes(b.try_into().ok()?));
 
-    let decimal = take(0x1, 16)?.map(|b| decimal128(b.try_into().unwrap()));
-    let double = take(0x2, 8)?.map(f64_le);
-    let date = take(0x4, 8)?.map(f64_le);
-    let string = take(0x8, 4)?.map(u32_le);
+    let decimal = take(0x1, 16)?.and_then(|b| Some(decimal128(b.try_into().ok()?)));
+    let double = take(0x2, 8)?.and_then(f64_le);
+    let date = take(0x4, 8)?.and_then(f64_le);
+    let string = take(0x8, 4)?.and_then(u32_le);
     take(0x10, 4)?; // rich text
-    let cell_style = take(0x20, 4)?.map(u32_le);
-    let text_style = take(0x40, 4)?.map(u32_le);
+    let cell_style = take(0x20, 4)?.and_then(u32_le);
+    let text_style = take(0x40, 4)?.and_then(u32_le);
     // conditional style, unused, formula, control, formula error, suggestion
     for flag in [0x80, 0x100, 0x200, 0x400, 0x800, 0x1000] {
         take(flag, 4)?;
     }
-    let number_format = take(0x2000, 4)?.map(u32_le);
-    let currency_format = take(0x4000, 4)?.map(u32_le);
-    let date_format = take(0x8000, 4)?.map(u32_le);
-    let duration_format = take(0x10000, 4)?.map(u32_le);
+    let number_format = take(0x2000, 4)?.and_then(u32_le);
+    let currency_format = take(0x4000, 4)?.and_then(u32_le);
+    let date_format = take(0x8000, 4)?.and_then(u32_le);
+    let duration_format = take(0x10000, 4)?.and_then(u32_le);
 
     let number = decimal.or(double);
     let (value, format) = match cell_type {
@@ -108,11 +110,11 @@ pub fn parse_cell(bytes: &[u8]) -> Option<Cell> {
 /// IEEE 754 decimal128 in the binary integer encoding, as Keynote writes
 /// it: 113-bit coefficient, 14-bit exponent biased by 6176, sign on top.
 fn decimal128(b: &[u8; 16]) -> f64 {
-    let exponent = (((b[15] & 0x7F) as i32) << 7 | (b[14] >> 1) as i32) - 6176;
+    let exponent = (i32::from(b[15] & 0x7F) << 7 | i32::from(b[14] >> 1)) - 6176;
     let coefficient = b[..14]
         .iter()
         .rev()
-        .fold((b[14] & 1) as f64, |acc, byte| acc * 256.0 + *byte as f64);
+        .fold(f64::from(b[14] & 1), |acc, byte| acc.mul_add(256.0, f64::from(*byte)));
     let value = coefficient * 10f64.powi(exponent);
     if b[15] & 0x80 != 0 { -value } else { value }
 }
@@ -192,10 +194,7 @@ pub fn accounting_symbol(format: &FormatStructArchive, symbols: &FormattingSymbo
 /// `value` (not negative) with `places` decimals (`None`: as many as it
 /// has), in the deck locale's separators.
 fn decimal(value: f64, places: Option<usize>, grouped: bool, symbols: &FormattingSymbolsArchive) -> String {
-    let plain = match places {
-        Some(places) => format!("{value:.places$}"),
-        None => format!("{value}"),
-    };
+    let plain = places.map_or_else(|| format!("{value}"), |places| format!("{value:.places$}"));
     let (integer, fraction) = plain.split_once('.').map_or((plain.as_str(), None), |(i, f)| (i, Some(f)));
     let mut out = String::new();
     for (i, digit) in integer.chars().enumerate() {
@@ -223,10 +222,7 @@ fn affixed(number: &str, pattern: &str, currency: &str) -> String {
 /// "1.23E+04": the mantissa in the locale's decimal separator, a signed
 /// exponent of at least two digits.
 fn scientific(value: f64, places: Option<usize>, symbols: &FormattingSymbolsArchive) -> String {
-    let plain = match places {
-        Some(places) => format!("{value:.places$e}"),
-        None => format!("{value:e}"),
-    };
+    let plain = places.map_or_else(|| format!("{value:e}"), |places| format!("{value:.places$e}"));
     let (mantissa, exponent) = plain.split_once('e').unwrap_or((&plain, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let sign = if exponent < 0 { symbols.minus_sign() } else { "+" };
@@ -237,21 +233,23 @@ fn scientific(value: f64, places: Option<usize>, symbols: &FormattingSymbolsArch
 /// "1 1/2". `accuracy` 0xFFFFFFFF/…FE/…FD: the closest fraction with a
 /// denominator of up to 1/2/3 digits; otherwise the denominator itself,
 /// unreduced, as Keynote shows "Quarters" (2/4).
+#[allow(clippy::float_cmp, reason = "the numerator is rounded to a whole number, so exact equality is the intent")]
 fn fraction(value: f64, accuracy: u32) -> String {
     let whole = value.trunc();
     let part = value - whole;
     let (numerator, denominator) = if accuracy >= 0xFFFF_FFFD {
         let max = 10u32.pow(u32::MAX - accuracy + 1) - 1;
-        let error = |&(n, d): &(f64, u32)| (part - n / d as f64).abs();
-        // min_by keeps the first of equals: the smallest, reduced, denominator.
-        (1..=max).map(|d| ((part * d as f64).round(), d)).min_by(|a, b| error(a).total_cmp(&error(b))).unwrap()
+        let error = |&(n, d): &(f64, u32)| (part - n / f64::from(d)).abs();
+        let candidate = |d: u32| ((part * f64::from(d)).round(), d);
+        // Keeps the first of equals: the smallest, reduced, denominator.
+        (2..=max).map(candidate).fold(candidate(1), |best, c| if error(&c).total_cmp(&error(&best)).is_lt() { c } else { best })
     } else {
         let d = accuracy.clamp(1, 1000);
-        ((part * d as f64).round(), d)
+        ((part * f64::from(d)).round(), d)
     };
     if numerator == 0.0 {
         format!("{whole}")
-    } else if numerator == denominator as f64 {
+    } else if numerator == f64::from(denominator) {
         format!("{}", whole + 1.0)
     } else if whole == 0.0 {
         format!("{numerator}/{denominator}")
@@ -271,12 +269,13 @@ const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursd
 /// A date cell by its format's ICU pattern ("d MMM y", "h:mm a"), the
 /// locale's short date pattern when it has none. Time zones print nothing:
 /// Keynote stores the wall-clock time.
+#[allow(clippy::cast_possible_truncation, reason = "`seconds` is bounded to ±3e14 above and the weekday is 0..7")]
 pub fn format_date(seconds: f64, format: Option<&FormatStructArchive>, symbols: &FormattingSymbolsArchive) -> String {
     // Beyond ±10 million years a date is garbage, and the day arithmetic overflows.
     if !seconds.is_finite() || seconds.abs() > 3e14 {
         return format!("{seconds}");
     }
-    let pattern = format.and_then(|f| f.date_time_format.as_deref()).unwrap_or(symbols.short_date_pattern());
+    let pattern = format.and_then(|f| f.date_time_format.as_deref()).unwrap_or_else(|| symbols.short_date_pattern());
     let seconds = seconds.floor() as i64;
     let days = seconds.div_euclid(86_400);
     let (hour, minute, second) = (seconds.rem_euclid(86_400) / 3600, seconds.rem_euclid(3600) / 60, seconds.rem_euclid(60));
@@ -340,7 +339,8 @@ pub fn format_date(seconds: f64, format: Option<&FormatStructArchive>, symbols: 
 
 /// Year, month (1–12), day for days since 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the algorithm bounds day to 1..=31 and month to 1..=12")]
+const fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -349,7 +349,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let mp = (5 * doy + 2) / 153;
     let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-    (yoe + era * 400 + (month <= 2) as i64, month, day)
+    (yoe + era * 400 + if month <= 2 { 1 } else { 0 }, month, day)
 }
 
 /// Duration units as `duration_unit_largest`/`_smallest` name them:
@@ -366,14 +366,15 @@ const MILLISECOND: u32 = 32;
 
 /// A duration in its format's units and style: 0 "1:02:03", 1 "1h 2m 3s",
 /// 2 "1 hour 2 minutes 3 seconds". Without a format: automatic units, style 1.
-/// Unit labels are in the deck's language (`locale`, e.g. "ru_RU"), worded
+/// Unit labels are in the deck's language (`locale`, e.g. `ru_RU`), worded
 /// by macOS's own formatters as Keynote's are.
+#[allow(clippy::float_cmp, reason = "`amount` is rounded to a whole number, so exact equality is the intent")]
 pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>, locale: &str) -> String {
     if !seconds.is_finite() {
         return format!("{seconds}");
     }
     let value = seconds.abs();
-    let style = format.map_or(1, |f| f.duration_style());
+    let style = format.map_or(1, FormatStructArchive::duration_style);
     let (largest, smallest) = match format {
         Some(f) if !f.use_automatic_duration_units() && f.duration_unit_largest() != 0 => {
             (f.duration_unit_largest(), f.duration_unit_smallest().max(f.duration_unit_largest()))
@@ -385,7 +386,7 @@ pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>, local
     let units = DURATION_UNITS.iter().filter(|u| (largest..=smallest).contains(&u.0));
     for (i, &(unit, size, short, long)) in units.enumerate() {
         let amount = if unit == smallest { (rest / size).round() } else { (rest / size).floor() };
-        rest -= amount * size;
+        rest = amount.mul_add(-size, rest);
         if i > 0 {
             out.push_str(match style {
                 0 if unit == MILLISECOND => ".",
@@ -393,13 +394,14 @@ pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>, local
                 _ => " ",
             });
         }
-        out.push_str(&match style {
+        let label = match style {
             0 if i == 0 => format!("{amount}"),
             0 if unit == MILLISECOND => format!("{amount:03}"),
             0 => format!("{amount:02}"),
             style => unit_label(amount, unit, style == 1, locale)
                 .unwrap_or_else(|| if style == 1 { format!("{amount}{short}") } else { format!("{amount} {long}{}", if amount == 1.0 { "" } else { "s" }) }),
-        });
+        };
+        out.push_str(&label);
     }
     out
 }
@@ -426,7 +428,7 @@ fn unit_label(amount: f64, unit: u32, abbreviated: bool, locale: &str) -> Option
         let measurement = NSMeasurement::<objc2_foundation::NSUnit>::initWithDoubleValue_unit(NSMeasurement::alloc(), amount, unit);
         // SAFETY: the type parameter only exists on the Rust side: both are
         // the same NSMeasurement object.
-        let untyped = unsafe { &*(&*measurement as *const NSMeasurement<objc2_foundation::NSUnit> as *const NSMeasurement) };
+        let untyped = unsafe { &*(&raw const *measurement).cast::<NSMeasurement>() };
         // SAFETY: the measurement holds a duration, a unit this formatter formats.
         return Some(unsafe { formatter.stringFromMeasurement(untyped) }.to_string());
     }
@@ -468,6 +470,7 @@ fn auto_units(value: f64) -> (u32, u32) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
     use schema::tsk::formatting_symbols_archive::CurrencySymbol;
@@ -483,7 +486,7 @@ mod tests {
         ids.iter().flat_map(|id| id.to_le_bytes()).collect()
     }
 
-    /// The symbols of the ru_RU `table.key` fixture that formatting reads.
+    /// The symbols of the `ru_RU` `table.key` fixture that formatting reads.
     fn ru() -> FormattingSymbolsArchive {
         let names = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         FormattingSymbolsArchive {
@@ -603,7 +606,7 @@ mod tests {
         let first = cell(TEXT, 0x8, &[1, 0, 0, 0]);
         let second = cell(TEXT, 0x8, &[2, 0, 0, 0]);
         let buffer = [first.clone(), second].concat();
-        let offsets = [0u16, NO_CELL, first.len() as u16]
+        let offsets = [0u16, NO_CELL, u16::try_from(first.len())?]
             .iter()
             .flat_map(|o| o.to_le_bytes())
             .collect::<Vec<_>>();
@@ -660,7 +663,7 @@ mod tests {
         };
         let auto = FormatStructArchive { decimal_places: Some(AUTO_PLACES), ..number_format(DECIMAL_FORMAT) };
 
-        assert_eq!(text(1234567.891, &format, &en()), "1,234,567.89");
+        assert_eq!(text(1_234_567.891, &format, &en()), "1,234,567.89");
         assert_eq!(text(1234.5, &format, &ru()), "1\u{a0}234,50");
         assert_eq!(text(123.0, &format, &en()), "123.00");
         assert_eq!(text(2.5, &auto, &ru()), "2,5");
@@ -741,7 +744,7 @@ mod tests {
     fn test_a_date_format_follows_its_icu_pattern_in_the_deck_language() -> Result<(), Box<dyn std::error::Error>> {
         let pattern = |p: &str| FormatStructArchive { date_time_format: Some(p.into()), ..number_format(261) };
         let dec_4_2026 = 818_035_200.0;
-        let feb_1_2001_afternoon = 31.0 * 86_400.0 + 13.0 * 3600.0 + 5.0 * 60.0 + 9.0;
+        let feb_1_2001_afternoon = f64::from(31 * 86_400 + 13 * 3600 + 5 * 60 + 9);
 
         assert_eq!(format_date(0.0, Some(&pattern("MMM d, y")), &en()), "Jan 1, 2001");
         assert_eq!(format_date(dec_4_2026, Some(&pattern("d MMMM y\u{202f}'г'.")), &ru()), "4 декабря 2026\u{202f}г.");

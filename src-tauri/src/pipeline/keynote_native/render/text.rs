@@ -8,25 +8,18 @@ fn escape_xml(s: &str) -> String {
 
 fn style_attrs(style: Option<&schema::tswp::CharacterStylePropertiesArchive>) -> String {
     let Some(style) = style else { return String::new() };
-    let mut attrs = String::new();
-    if let Some(font) = &style.font_name {
+    [
         // Keynote stores PostScript names; `rasterize` resolves those, and
         // sans-serif keeps a missing font from falling back to a serif.
-        attrs.push_str(&format!(r#" font-family="'{}', sans-serif""#, escape_xml(font)));
-    }
-    if let Some(size) = style.font_size {
-        attrs.push_str(&format!(r#" font-size="{size}""#));
-    }
-    if style.bold == Some(true) {
-        attrs.push_str(r#" font-weight="bold""#);
-    }
-    if style.italic == Some(true) {
-        attrs.push_str(r#" font-style="italic""#);
-    }
-    if let Some(color) = &style.font_color {
-        attrs.push_str(&format!(r#" fill="{}""#, css_color(color)));
-    }
-    attrs
+        style.font_name.as_ref().map(|font| format!(r#" font-family="'{}', sans-serif""#, escape_xml(font))),
+        style.font_size.map(|size| format!(r#" font-size="{size}""#)),
+        (style.bold == Some(true)).then(|| r#" font-weight="bold""#.to_owned()),
+        (style.italic == Some(true)).then(|| r#" font-style="italic""#.to_owned()),
+        style.font_color.as_ref().map(|color| format!(r#" fill="{}""#, css_color(color))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// resvg's own default when a `<text>` names no size.
@@ -69,14 +62,12 @@ pub fn split_into_runs<'a>(
     let to_byte = |utf16: u32| *utf16_to_byte.get(utf16 as usize).unwrap_or(&byte_offset);
 
     let entries = |table: Option<&schema::tswp::ObjectAttributeTable>| -> Vec<(usize, Option<u64>)> {
-        table
-            .map(|t| {
-                t.entries
-                    .iter()
-                    .map(|e| (to_byte(e.character_index), e.object.as_ref().map(|r| r.identifier)))
-                    .collect()
-            })
-            .unwrap_or_default()
+        table.map_or_else(Vec::new, |t| {
+            t.entries
+                .iter()
+                .map(|e| (to_byte(e.character_index), e.object.as_ref().map(|r| r.identifier)))
+                .collect()
+        })
     };
     // A paragraph entry with no style keeps the previous paragraph's (a
     // character entry with none drops back to the paragraph style).
@@ -101,7 +92,7 @@ pub fn split_into_runs<'a>(
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Align {
     #[default]
     Start,
@@ -112,21 +103,21 @@ pub enum Align {
 impl Align {
     /// iWork's vertical alignment (text frames and table cells alike):
     /// 0 top, 1 middle, 2 bottom; justified (3) starts at the top.
-    pub fn from_vertical(alignment: Option<i32>) -> Self {
+    pub const fn from_vertical(alignment: Option<i32>) -> Self {
         match alignment {
-            Some(1) => Align::Middle,
-            Some(2) => Align::End,
-            _ => Align::Start,
+            Some(1) => Self::Middle,
+            Some(2) => Self::End,
+            _ => Self::Start,
         }
     }
 
-    /// iWork's paragraph alignment, AppKit's numbering: 0 left, 1 right,
+    /// iWork's paragraph alignment, `AppKit`'s numbering: 0 left, 1 right,
     /// 2 center; justified (3) and natural (4) start at the left edge.
-    pub fn from_paragraph(alignment: Option<i32>) -> Self {
+    pub const fn from_paragraph(alignment: Option<i32>) -> Self {
         match alignment {
-            Some(1) => Align::End,
-            Some(2) => Align::Middle,
-            _ => Align::Start,
+            Some(1) => Self::End,
+            Some(2) => Self::Middle,
+            _ => Self::Start,
         }
     }
 }
@@ -191,46 +182,44 @@ pub fn render_text_block(
     }
     let styles: Vec<RunStyle> = runs.iter().map(&resolve).collect();
     let new_line = |align| Line { align, pieces: Vec::new(), width: 0.0 };
-    let mut lines = vec![new_line(None)];
+    // Finished lines, and the one being filled.
+    let mut lines = Vec::new();
+    let mut line = new_line(None);
     for (index, (run, style)) in runs.iter().zip(&styles).enumerate() {
         let chars = style.chars.as_ref();
         for (i, piece) in run.text.split(['\n', '\u{2028}']).enumerate() {
             if i > 0 {
-                lines.push(new_line(None));
+                lines.push(std::mem::replace(&mut line, new_line(None)));
             }
-            let align = *lines.last_mut().unwrap().align.get_or_insert(style.align);
+            let align = *line.align.get_or_insert(style.align);
             for word in piece.split_inclusive(' ') {
                 let bare = word.trim_end_matches(' ');
                 let bare_width = measure(bare, chars);
-                let line = lines.last_mut().unwrap();
                 // Breaks only after a space, so a word whose style changes
                 // midway stays whole; trailing spaces may hang past the edge.
                 let after_space = line.pieces.last().is_some_and(|(text, _)| text.ends_with(' '));
                 if area.width > 0.0 && !bare.is_empty() && after_space && line.width + bare_width > area.width {
-                    lines.push(new_line(Some(align)));
+                    lines.push(std::mem::replace(&mut line, new_line(Some(align))));
                 }
                 if area.width > 0.0 && bare_width > area.width {
                     for letter in bare.split_inclusive(|_: char| true) {
                         let letter_width = measure(letter, chars);
-                        let line = lines.last_mut().unwrap();
                         if line.width > 0.0 && line.width + letter_width > area.width {
-                            lines.push(new_line(Some(align)));
+                            lines.push(std::mem::replace(&mut line, new_line(Some(align))));
                         }
-                        let line = lines.last_mut().unwrap();
                         line.push(letter, index);
                         line.width += letter_width;
                     }
-                    let line = lines.last_mut().unwrap();
                     line.push(&word[bare.len()..], index);
                     line.width += measure(&word[bare.len()..], chars);
                     continue;
                 }
-                let line = lines.last_mut().unwrap();
                 line.push(word, index);
                 line.width += bare_width + measure(&word[bare.len()..], chars);
             }
         }
     }
+    lines.push(line);
     // A wrapped line's trailing space would shift a centered or
     // right-aligned line off its anchor.
     for line in &mut lines {
@@ -262,23 +251,24 @@ pub fn render_text_block(
 
     let mut body = String::new();
     for (line, size) in lines.iter().zip(sizes) {
-        let baseline = line_top + size * ASCENT;
+        let baseline = size.mul_add(ASCENT, line_top);
         let (x, anchor) = match line.align.unwrap_or_default() {
             Align::Start => (area.x, ""),
             Align::Middle => (area.x + area.width / 2.0, r#" text-anchor="middle""#),
             Align::End => (area.x + area.width, r#" text-anchor="end""#),
         };
-        for (i, (piece, style)) in line.pieces.iter().enumerate() {
+        body.extend(line.pieces.iter().enumerate().map(|(i, (piece, style))| {
             let position = if i == 0 { format!(r#" x="{x}" y="{baseline}"{anchor}"#) } else { String::new() };
             let attrs = style_attrs(styles[*style].chars.as_ref());
-            body.push_str(&format!("<tspan{position}{attrs}>{}</tspan>", escape_xml(piece)));
-        }
-        line_top += size * LINE_HEIGHT;
+            format!("<tspan{position}{attrs}>{}</tspan>", escape_xml(piece))
+        }));
+        line_top = size.mul_add(LINE_HEIGHT, line_top);
     }
     SvgFragment(format!(r#"<text xml:space="preserve">{body}</text>"#))
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
 
@@ -300,7 +290,7 @@ mod tests {
 
     /// Every character, space included, 1pt wide.
     fn one_per_char(text: &str, _: Option<&schema::tswp::CharacterStylePropertiesArchive>) -> f32 {
-        text.chars().count() as f32
+        text.chars().map(|_| 1.0).sum()
     }
 
     /// Each line's text: a line starts at a positioned `<tspan x=…>` and runs
@@ -507,7 +497,8 @@ mod tests {
         let runs = split_into_runs("ab cd", None, Some(&table(&[(0, 1), (3, 2)])));
         let area = TextBox { width: 21.0, ..top_left(0.0, 0.0) };
         let wide = |t: &str, s: Option<&schema::tswp::CharacterStylePropertiesArchive>| {
-            t.chars().count() as f32 * s.and_then(|s| s.font_size).unwrap_or(1.0)
+            let size = s.and_then(|s| s.font_size).unwrap_or(1.0);
+            t.chars().map(|_| size).sum::<f32>()
         };
 
         let fragment = render_text_block(

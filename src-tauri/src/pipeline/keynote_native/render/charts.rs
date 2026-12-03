@@ -74,8 +74,8 @@ pub fn series_color(kind: &ChartKind, style: &generated::ChartSeriesStyleArchive
 /// Keynote's inter-bar and inter-set gaps, in percent of a bar's width.
 pub fn bar_gaps(style: &generated::ChartStyleArchive) -> Option<(f64, f64)> {
     Some((
-        style.tschchartinfodefaultinterbargap? as f64,
-        style.tschchartinfodefaultintersetgap? as f64,
+        f64::from(style.tschchartinfodefaultinterbargap?),
+        f64::from(style.tschchartinfodefaultintersetgap?),
     ))
 }
 
@@ -93,7 +93,7 @@ const KEYNOTE_VALUE_STEPS: u32 = 4;
 /// for millions of gridlines.
 const MAX_VALUE_STEPS: u32 = 100;
 /// `tschchartaxisvaluescale` of a log axis (1 linear, 3 percent), from
-/// TSCharts' `p_selectAxisClassForScale:`.
+/// `TSCharts`' `p_selectAxisClassForScale:`.
 const LOG_SCALE: i32 = 2;
 
 /// The value axis settings of a (resolved) axis non-style.
@@ -114,6 +114,7 @@ pub fn value_axis(props: &generated::ChartAxisNonStyleArchive) -> ValueAxis {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
 
@@ -234,18 +235,18 @@ mod tests {
         Ok(())
     }
 
-    fn fill(r: f32, g: f32, b: f32) -> Option<schema::tsd::FillArchive> {
-        Some(schema::tsd::FillArchive {
+    fn fill(r: f32, g: f32, b: f32) -> schema::tsd::FillArchive {
+        schema::tsd::FillArchive {
             color: Some(schema::tsp::Color { r: Some(r), g: Some(g), b: Some(b), ..Default::default() }),
             ..Default::default()
-        })
+        }
     }
 
     #[test]
     fn test_series_color_takes_the_fill_for_the_chart_kind_and_falls_back_to_the_default() -> Result<(), Box<dyn std::error::Error>> {
         let style = generated::ChartSeriesStyleArchive {
-            tschchartseriescolumnfill: fill(1.0, 0.0, 0.0),
-            tschchartseriesdefaultfill: fill(0.0, 0.0, 1.0),
+            tschchartseriescolumnfill: Some(fill(1.0, 0.0, 0.0)),
+            tschchartseriesdefaultfill: Some(fill(0.0, 0.0, 1.0)),
             ..Default::default()
         };
 

@@ -3,6 +3,7 @@ use super::shapes::SvgFragment;
 #[derive(Debug)]
 pub struct ConversionWarning(pub String);
 
+#[allow(clippy::print_stderr, reason = "the app has no logger; stderr is where a developer sees which elements a slide skipped")]
 pub fn assemble_svg(fragments: &[Result<SvgFragment, ConversionWarning>], width: f32, height: f32) -> (String, Vec<ConversionWarning>) {
     let mut svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#);
     let mut warnings = Vec::new();
@@ -22,6 +23,7 @@ pub fn assemble_svg(fragments: &[Result<SvgFragment, ConversionWarning>], width:
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
 

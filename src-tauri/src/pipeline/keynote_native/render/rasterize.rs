@@ -71,6 +71,7 @@ pub fn font_family(postscript_name: &str) -> Option<String> {
 /// weight and style — so lines wrap where resvg will actually draw them. A
 /// glyph the face lacks (resvg falls back to another font for it) counts as
 /// half an em.
+#[allow(clippy::cast_precision_loss, reason = "glyph counts and font units are far below f32's exact-integer range")]
 pub fn text_width(text: &str, postscript_name: Option<&str>, bold: bool, italic: bool, size: f32) -> f32 {
     use usvg::fontdb::{Family, Query, Stretch, Style, Weight};
 
@@ -91,12 +92,12 @@ pub fn text_width(text: &str, postscript_name: Option<&str>, bold: bool, italic:
     let mut buffer = harfrust::UnicodeBuffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
-    let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
+    let glyphs = shaper.shape(buffer, harfrust::ShapeOptions::new());
     let scale = size / shaper.units_per_em() as f32;
-    shaped
+    glyphs
         .glyph_infos()
         .iter()
-        .zip(shaped.glyph_positions())
+        .zip(glyphs.glyph_positions())
         .map(|(info, position)| if info.glyph_id == 0 { half_em } else { position.x_advance as f32 * scale })
         .sum()
 }
@@ -108,12 +109,13 @@ type FaceData = (Arc<Vec<u8>>, u32);
 
 fn face_data(fontdb: &usvg::fontdb::Database, id: usvg::fontdb::ID) -> Option<FaceData> {
     static FACES: OnceLock<Mutex<HashMap<usvg::fontdb::ID, FaceData>>> = OnceLock::new();
-    let mut faces = FACES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    let mut faces = FACES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(face) = faces.get(&id) {
         return Some(face.clone());
     }
     let face = fontdb.with_face_data(id, |data, index| (Arc::new(data.to_vec()), index))?;
     faces.insert(id, face.clone());
+    drop(faces);
     Some(face)
 }
 
@@ -125,6 +127,7 @@ fn safe_scale(target_px: f32, document_units: f32) -> f32 {
 /// pixel dimensions, loading system fonts for text rendering. The document
 /// is scaled to fill those dimensions, so callers pick output resolution
 /// independently of the slide's own coordinate space.
+#[allow(clippy::cast_precision_loss, reason = "pixel sizes are far below f32's exact-integer range")]
 pub fn rasterize(svg: &str, width: u32, height: u32) -> Result<Vec<u8>, PipelineError> {
     let opt = usvg::Options {
         fontdb: system_fontdb(),
@@ -167,10 +170,10 @@ fn fast_png(pixmap: resvg::tiny_skia::Pixmap) -> Result<Vec<u8>, PipelineError> 
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut rgba = pixmap.take();
     for pixel in rgba.as_chunks_mut::<4>().0 {
-        let alpha = pixel[3] as u32;
+        let alpha = u32::from(pixel[3]);
         if alpha != 0 && alpha != 255 {
             for channel in &mut pixel[..3] {
-                *channel = ((*channel as u32 * 255 + alpha / 2) / alpha).min(255) as u8;
+                *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
             }
         }
     }
@@ -182,6 +185,7 @@ fn fast_png(pixmap: resvg::tiny_skia::Pixmap) -> Result<Vec<u8>, PipelineError> 
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "team testing standard: every test returns Result, even one with no fallible step")]
 mod tests {
     use super::*;
     use image::ImageDecoder;
@@ -205,7 +209,7 @@ mod tests {
 
         assert_eq!(width("", 20.0), 0.0);
         assert!(width("ab", 20.0) > width("a", 20.0));
-        assert!((width("Диск", 40.0) - 2.0 * width("Диск", 20.0)).abs() < 0.01);
+        assert!((width("Диск", 40.0) - (width("Диск", 20.0) + width("Диск", 20.0))).abs() < 0.01);
         let neue = |bold| text_width("abc", Some("HelveticaNeue"), bold, false, 20.0);
         assert!(neue(true) > neue(false), "bold must pick the wider bold face");
         Ok(())
