@@ -187,19 +187,20 @@ mod tests {
     use image::ImageDecoder;
 
     #[test]
-    fn fast_png_keeps_straight_alpha_colours() {
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(1, 1).unwrap();
+    fn test_fast_png_keeps_straight_alpha_colours() -> Result<(), Box<dyn std::error::Error>> {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(1, 1).ok_or("1x1 pixmap")?;
         // 50% opaque pure red, premultiplied: (128, 0, 0, 128)
         pixmap.fill(resvg::tiny_skia::Color::from_rgba8(255, 0, 0, 128));
 
-        let png = fast_png(pixmap).unwrap();
+        let png = fast_png(pixmap)?;
 
-        let pixel = image::load_from_memory(&png).unwrap().to_rgba8().get_pixel(0, 0).0;
+        let pixel = image::load_from_memory(&png)?.to_rgba8().get_pixel(0, 0).0;
         assert_eq!(pixel, [255, 0, 0, 128]);
+        Ok(())
     }
 
     #[test]
-    fn text_width_grows_with_the_text_and_the_size() {
+    fn test_text_width_grows_with_the_text_and_the_size() -> Result<(), Box<dyn std::error::Error>> {
         let width = |text, size| text_width(text, Some("Helvetica"), false, false, size);
 
         assert_eq!(width("", 20.0), 0.0);
@@ -207,28 +208,30 @@ mod tests {
         assert!((width("Диск", 40.0) - 2.0 * width("Диск", 20.0)).abs() < 0.01);
         let neue = |bold| text_width("abc", Some("HelveticaNeue"), bold, false, 20.0);
         assert!(neue(true) > neue(false), "bold must pick the wider bold face");
+        Ok(())
     }
 
     #[test]
-    fn rasterize_produces_a_png_of_the_requested_dimensions() {
+    fn test_rasterize_produces_a_png_of_the_requested_dimensions() -> Result<(), Box<dyn std::error::Error>> {
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>"#;
 
-        let png_bytes = rasterize(svg, 200, 100).expect("well-formed SVG should rasterize");
+        let png_bytes = rasterize(svg, 200, 100)?;
 
-        let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png_bytes)).unwrap();
+        let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png_bytes))?;
         assert_eq!(decoder.dimensions(), (200, 100));
+        Ok(())
     }
 
     #[test]
-    fn rasterize_scales_the_document_up_to_the_requested_size_instead_of_cropping_it() {
+    fn test_rasterize_scales_the_document_up_to_the_requested_size_instead_of_cropping_it() -> Result<(), Box<dyn std::error::Error>> {
         // A shape filling the whole 200x100 document must still fill the
         // whole raster when asked for 400x200 — with resvg's default identity
         // transform it would only paint the top-left quarter.
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="red"/></svg>"#;
 
-        let png_bytes = rasterize(svg, 400, 200).expect("well-formed SVG should rasterize");
+        let png_bytes = rasterize(svg, 400, 200)?;
 
-        let image = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+        let image = image::load_from_memory(&png_bytes)?.to_rgba8();
         assert_eq!(image.dimensions(), (400, 200));
         let bottom_right = image.get_pixel(399, 199);
         assert_eq!(
@@ -236,11 +239,13 @@ mod tests {
             [255, 0, 0, 255],
             "the far corner must be painted, i.e. the document was scaled, not cropped"
         );
+        Ok(())
     }
 
     #[test]
-    fn rasterize_returns_an_error_for_malformed_svg() {
+    fn test_rasterize_returns_an_error_for_malformed_svg() -> Result<(), Box<dyn std::error::Error>> {
         let result = rasterize("<not-svg>", 100, 100);
-        assert!(result.is_err());
+        assert!(result.is_err(), "expected an error, got {result:?}");
+        Ok(())
     }
 }

@@ -244,8 +244,8 @@ fn converted_to_png(bytes: &[u8], ext: &str, package_path: &str) -> Result<Vec<u
 mod tests {
     use super::*;
 
-    fn snappy_frame(raw: &[u8]) -> Vec<u8> {
-        let compressed = snap::raw::Encoder::new().compress_vec(raw).unwrap();
+    fn snappy_frame(raw: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let compressed = snap::raw::Encoder::new().compress_vec(raw)?;
         let len = compressed.len() as u32;
         let mut frame = vec![
             0x00,
@@ -254,100 +254,110 @@ mod tests {
             ((len >> 16) & 0xff) as u8,
         ];
         frame.extend_from_slice(&compressed);
-        frame
+        Ok(frame)
     }
 
     #[test]
-    fn pictures_the_renderer_cannot_draw_are_converted_and_garbage_is_an_error() {
+    fn test_pictures_the_renderer_cannot_draw_are_converted_and_garbage_is_an_error() -> Result<(), Box<dyn std::error::Error>> {
         let mut png = Vec::new();
         image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
         let dir = std::env::temp_dir().join(format!("presenter-kit-test-tiff-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("in.png"), &png).unwrap();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("in.png"), &png)?;
         let tiff = dir.join("out.tiff");
         let made = std::process::Command::new("/usr/bin/sips")
             .args(["-s", "format", "tiff"])
             .arg(dir.join("in.png"))
             .arg("--out")
             .arg(&tiff)
-            .output()
-            .unwrap();
+            .output()?;
         assert!(made.status.success());
 
-        let (bytes, mime) = picture_for_svg(std::fs::read(&tiff).unwrap(), "tiff", "Data/photo.tiff").unwrap();
+        let (bytes, mime) = picture_for_svg(std::fs::read(&tiff)?, "tiff", "Data/photo.tiff")?;
         assert_eq!(mime, "image/png");
-        assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(image::load_from_memory(&bytes)?.to_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
 
-        assert_eq!(picture_for_svg(vec![1], "gif", "Data/a.gif").unwrap().1, "image/gif");
-        assert!(picture_for_svg(b"not a picture".to_vec(), "heic", "Data/b.heic").is_err());
+        assert_eq!(picture_for_svg(vec![1], "gif", "Data/a.gif")?.1, "image/gif");
+        let result = picture_for_svg(b"not a picture".to_vec(), "heic", "Data/b.heic");
+        assert!(result.is_err(), "expected an error, got {result:?}");
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn an_entry_bigger_than_its_header_says_is_still_refused() {
+    fn test_an_entry_bigger_than_its_header_says_is_still_refused() -> Result<(), Box<dyn std::error::Error>> {
         use std::io::Read;
         assert!(read_entry(&mut std::io::repeat(0).take(1000), 10, 100).is_err(), "header lies low");
         assert!(read_entry(&mut std::io::repeat(0).take(5), 101, 100).is_err(), "header says too big");
-        assert_eq!(read_entry(&mut &b"abc"[..], 3, 100).unwrap(), b"abc");
+        assert_eq!(read_entry(&mut &b"abc"[..], 3, 100)?, b"abc");
+        Ok(())
     }
 
     #[test]
-    fn a_huge_envelope_length_is_a_parse_error_not_a_panic() {
+    fn test_a_huge_envelope_length_is_a_parse_error_not_a_panic() -> Result<(), Box<dyn std::error::Error>> {
         let mut stream = Vec::new();
-        prost::encode_length_delimiter(usize::MAX - 1, &mut stream).unwrap();
+        prost::encode_length_delimiter(usize::MAX - 1, &mut stream)?;
         stream.extend_from_slice(&[0; 8]);
         assert!(matches!(parse_messages(&stream), Err(PipelineError::KeynoteSchemaUnrecognized(_))));
+        Ok(())
     }
 
     #[test]
-    fn unsnap_decodes_a_single_frame_back_to_the_original_bytes() {
+    fn test_unsnap_decodes_a_single_frame_back_to_the_original_bytes() -> Result<(), Box<dyn std::error::Error>> {
         let original = b"hello iwa".to_vec();
-        let framed = snappy_frame(&original);
+        let framed = snappy_frame(&original)?;
 
-        let decoded = unsnap(&framed).expect("unsnap should succeed on a well-formed frame");
+        let decoded = unsnap(&framed)?;
 
         assert_eq!(decoded, original);
+        Ok(())
     }
 
     #[test]
-    fn unsnap_concatenates_multiple_frames_in_order() {
-        let mut framed = snappy_frame(b"first ");
-        framed.extend(snappy_frame(b"second"));
+    fn test_unsnap_concatenates_multiple_frames_in_order() -> Result<(), Box<dyn std::error::Error>> {
+        let mut framed = snappy_frame(b"first ")?;
+        framed.extend(snappy_frame(b"second")?);
 
-        let decoded = unsnap(&framed).expect("unsnap should succeed on multiple frames");
+        let decoded = unsnap(&framed)?;
 
         assert_eq!(decoded, b"first second");
+        Ok(())
     }
 
     #[test]
-    fn unsnap_rejects_a_frame_whose_type_byte_is_not_zero() {
-        let mut framed = snappy_frame(b"whatever");
+    fn test_unsnap_rejects_a_frame_whose_type_byte_is_not_zero() -> Result<(), Box<dyn std::error::Error>> {
+        let mut framed = snappy_frame(b"whatever")?;
         framed[0] = 0x01; // only type 0x00 (compressed) is used by iWork's .iwa framing
 
-        assert!(unsnap(&framed).is_err());
+        let result = unsnap(&framed);
+        assert!(result.is_err(), "expected an error, got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn unsnap_rejects_a_frame_header_truncated_before_4_bytes() {
+    fn test_unsnap_rejects_a_frame_header_truncated_before_4_bytes() -> Result<(), Box<dyn std::error::Error>> {
         // Type byte plus two of the three length bytes: no panic on the
         // out-of-bounds header read, just a structural error.
         let framed = vec![0x00, 0x01, 0x00];
 
-        assert!(unsnap(&framed).is_err());
+        let result = unsnap(&framed);
+        assert!(result.is_err(), "expected an error, got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn unsnap_rejects_a_frame_whose_declared_length_exceeds_remaining_bytes() {
-        let mut framed = snappy_frame(b"whatever");
+    fn test_unsnap_rejects_a_frame_whose_declared_length_exceeds_remaining_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        let mut framed = snappy_frame(b"whatever")?;
         // Claim more compressed bytes follow than actually do, without
         // touching the type byte.
         framed[1] = 0xff;
         framed[2] = 0xff;
         framed[3] = 0xff;
 
-        assert!(unsnap(&framed).is_err());
+        let result = unsnap(&framed);
+        assert!(result.is_err(), "expected an error, got {result:?}");
+        Ok(())
     }
 
     /// Encodes one `TSP.ArchiveInfo` envelope followed by the raw payload
@@ -365,34 +375,30 @@ mod tests {
                 data_references: vec![],
             }],
         };
-        let mut envelope_bytes = Vec::new();
-        envelope.encode(&mut envelope_bytes).unwrap();
-
-        let mut stream = Vec::new();
-        prost::encode_length_delimiter(envelope_bytes.len(), &mut stream).unwrap();
-        stream.extend_from_slice(&envelope_bytes);
+        let mut stream = envelope.encode_length_delimited_to_vec();
         stream.extend_from_slice(payload);
         stream
     }
 
     #[test]
-    fn parse_messages_extracts_identifier_and_payload_from_one_archive_info_envelope() {
+    fn test_parse_messages_extracts_identifier_and_payload_from_one_archive_info_envelope() -> Result<(), Box<dyn std::error::Error>> {
         let stream = archive_info_envelope(42, 1000, b"hello");
 
-        let messages = parse_messages(&stream).expect("well-formed envelope must parse");
+        let messages = parse_messages(&stream)?;
 
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].identifier, 42);
         assert_eq!(messages[0].message_type, 1000);
         assert_eq!(messages[0].payload, b"hello");
+        Ok(())
     }
 
     #[test]
-    fn parse_messages_walks_multiple_archive_info_envelopes_back_to_back() {
+    fn test_parse_messages_walks_multiple_archive_info_envelopes_back_to_back() -> Result<(), Box<dyn std::error::Error>> {
         let mut stream = archive_info_envelope(1, 100, b"aaa");
         stream.extend(archive_info_envelope(2, 200, b"bb"));
 
-        let messages = parse_messages(&stream).expect("well-formed stream must parse");
+        let messages = parse_messages(&stream)?;
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].identifier, 1);
@@ -401,42 +407,47 @@ mod tests {
         assert_eq!(messages[1].identifier, 2);
         assert_eq!(messages[1].message_type, 200);
         assert_eq!(messages[1].payload, b"bb");
+        Ok(())
     }
 
     #[test]
-    fn parse_messages_rejects_a_truncated_envelope_length_prefix() {
+    fn test_parse_messages_rejects_a_truncated_envelope_length_prefix() -> Result<(), Box<dyn std::error::Error>> {
         // A length prefix that claims more bytes than actually follow.
         let mut stream = Vec::new();
-        prost::encode_length_delimiter(100, &mut stream).unwrap();
+        prost::encode_length_delimiter(100, &mut stream)?;
         stream.extend_from_slice(b"short");
 
-        assert!(parse_messages(&stream).is_err());
+        let result = parse_messages(&stream);
+        assert!(result.is_err(), "expected an error, got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn parse_messages_rejects_a_message_payload_longer_than_the_remaining_bytes() {
+    fn test_parse_messages_rejects_a_message_payload_longer_than_the_remaining_bytes() -> Result<(), Box<dyn std::error::Error>> {
         // Envelope decodes fine and declares a 5-byte payload, but only 2
         // bytes actually follow it.
         let mut stream = archive_info_envelope(1, 100, b"hello");
         stream.truncate(stream.len() - 3);
 
-        assert!(parse_messages(&stream).is_err());
+        let result = parse_messages(&stream);
+        assert!(result.is_err(), "expected an error, got {result:?}");
+        Ok(())
     }
 
     #[test]
-    fn open_reads_messages_from_every_iwa_entry_in_the_zip() {
+    fn test_open_reads_messages_from_every_iwa_entry_in_the_zip() -> Result<(), Box<dyn std::error::Error>> {
         let stream = archive_info_envelope(7, 500, b"payload");
-        let iwa_bytes = snappy_frame(&stream);
+        let iwa_bytes = snappy_frame(&stream)?;
 
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-test-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("fixture.key");
-        write_minimal_key_fixture(&key_path, &iwa_bytes);
+        write_minimal_key_fixture(&key_path, &iwa_bytes)?;
 
-        let archive = open(&key_path).expect("open should succeed on a well-formed .key");
+        let archive = open(&key_path)?;
 
         assert_eq!(archive.messages.len(), 1);
         assert_eq!(archive.messages[0].identifier, 7);
@@ -444,10 +455,11 @@ mod tests {
         assert_eq!(archive.messages[0].payload, b"payload");
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn open_reads_messages_from_multiple_iwa_entries_and_skips_non_iwa_entries() {
+    fn test_open_reads_messages_from_multiple_iwa_entries_and_skips_non_iwa_entries() -> Result<(), Box<dyn std::error::Error>> {
         let stream_a = archive_info_envelope(1, 10, b"aa");
         let stream_b = archive_info_envelope(2, 20, b"bbb");
 
@@ -455,156 +467,155 @@ mod tests {
             "presenter-kit-keynote-native-multi-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("fixture.key");
 
-        let file = std::fs::File::create(&key_path).unwrap();
+        let file = std::fs::File::create(&key_path)?;
         let mut zip = zip::ZipWriter::new(file);
         use std::io::Write;
         zip.start_file(
             "Index/Document.iwa",
             zip::write::FileOptions::<()>::default(),
-        )
-        .unwrap();
-        zip.write_all(&snappy_frame(&stream_a)).unwrap();
-        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())
-            .unwrap();
-        zip.write_all(b"not an iwa entry").unwrap();
+        )?;
+        zip.write_all(&snappy_frame(&stream_a)?)?;
+        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())?;
+        zip.write_all(b"not an iwa entry")?;
         zip.start_file(
             "Index/Slide-1.iwa",
             zip::write::FileOptions::<()>::default(),
-        )
-        .unwrap();
-        zip.write_all(&snappy_frame(&stream_b)).unwrap();
-        zip.finish().unwrap();
+        )?;
+        zip.write_all(&snappy_frame(&stream_b)?)?;
+        zip.finish()?;
 
-        let archive = open(&key_path).expect("open should succeed with mixed entries");
+        let archive = open(&key_path)?;
 
         assert_eq!(archive.messages.len(), 2);
         let identifiers: Vec<u64> = archive.messages.iter().map(|m| m.identifier).collect();
         assert_eq!(identifiers, vec![1, 2]);
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn open_returns_keynote_schema_unrecognized_when_zip_has_no_iwa_entries() {
+    fn test_open_returns_keynote_schema_unrecognized_when_zip_has_no_iwa_entries() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-empty-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("empty.key");
-        let file = std::fs::File::create(&key_path).unwrap();
+        let file = std::fs::File::create(&key_path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())
-            .unwrap();
-        zip.finish().unwrap();
+        zip.start_file("Metadata.plist", zip::write::FileOptions::<()>::default())?;
+        zip.finish()?;
 
-        let err = open(&key_path).unwrap_err();
+        let err = open(&key_path).err().ok_or("expected an error")?;
 
         assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn open_returns_keynote_schema_unrecognized_when_path_is_not_a_zip() {
+    fn test_open_returns_keynote_schema_unrecognized_when_path_is_not_a_zip() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-notzip-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("notazip.key");
-        std::fs::write(&key_path, b"definitely not a zip file").unwrap();
+        std::fs::write(&key_path, b"definitely not a zip file")?;
 
-        let err = open(&key_path).unwrap_err();
+        let err = open(&key_path).err().ok_or("expected an error")?;
 
         assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn read_data_reads_bytes_and_infers_mime_from_extension() {
+    fn test_read_data_reads_bytes_and_infers_mime_from_extension() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-data-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("fixture.key");
-        let file = std::fs::File::create(&key_path).unwrap();
+        let file = std::fs::File::create(&key_path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Data/photo.png", zip::write::FileOptions::<()>::default())
-            .unwrap();
+        zip.start_file("Data/photo.png", zip::write::FileOptions::<()>::default())?;
         use std::io::Write;
-        zip.write_all(b"fake-png-bytes").unwrap();
-        zip.finish().unwrap();
+        zip.write_all(b"fake-png-bytes")?;
+        zip.finish()?;
 
-        let (bytes, mime) = read_data(&mut open_package(&key_path).unwrap(), "Data/photo.png").unwrap();
+        let (bytes, mime) = read_data(&mut open_package(&key_path)?, "Data/photo.png")?;
 
         assert_eq!(bytes, b"fake-png-bytes");
         assert_eq!(mime, "image/png");
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn read_data_infers_mime_case_insensitively() {
+    fn test_read_data_infers_mime_case_insensitively() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-data-case-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("fixture.key");
-        let file = std::fs::File::create(&key_path).unwrap();
+        let file = std::fs::File::create(&key_path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Data/PHOTO.PNG", zip::write::FileOptions::<()>::default())
-            .unwrap();
+        zip.start_file("Data/PHOTO.PNG", zip::write::FileOptions::<()>::default())?;
         use std::io::Write;
-        zip.write_all(b"fake-png-bytes").unwrap();
-        zip.finish().unwrap();
+        zip.write_all(b"fake-png-bytes")?;
+        zip.finish()?;
 
-        let (_, mime) = read_data(&mut open_package(&key_path).unwrap(), "Data/PHOTO.PNG").unwrap();
+        let (_, mime) = read_data(&mut open_package(&key_path)?, "Data/PHOTO.PNG")?;
 
         assert_eq!(mime, "image/png");
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn read_data_returns_keynote_schema_unrecognized_when_path_is_missing() {
+    fn test_read_data_returns_keynote_schema_unrecognized_when_path_is_missing() -> Result<(), Box<dyn std::error::Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-data-missing-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir)?;
         let key_path = dir.join("fixture.key");
-        let file = std::fs::File::create(&key_path).unwrap();
+        let file = std::fs::File::create(&key_path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Data/photo.png", zip::write::FileOptions::<()>::default())
-            .unwrap();
+        zip.start_file("Data/photo.png", zip::write::FileOptions::<()>::default())?;
         use std::io::Write;
-        zip.write_all(b"fake-png-bytes").unwrap();
-        zip.finish().unwrap();
+        zip.write_all(b"fake-png-bytes")?;
+        zip.finish()?;
 
-        let err = read_data(&mut open_package(&key_path).unwrap(), "Data/missing.png").unwrap_err();
+        let err = read_data(&mut open_package(&key_path)?, "Data/missing.png").err().ok_or("expected an error")?;
 
         assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
 
         std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
-    fn write_minimal_key_fixture(path: &Path, iwa_bytes: &[u8]) {
-        let file = std::fs::File::create(path).unwrap();
+    fn write_minimal_key_fixture(path: &Path, iwa_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        let file = std::fs::File::create(path)?;
         let mut zip = zip::ZipWriter::new(file);
         zip.start_file(
             "Index/MasterSlide-1.iwa",
             zip::write::FileOptions::<()>::default(),
-        )
-        .unwrap();
+        )?;
         use std::io::Write;
-        zip.write_all(iwa_bytes).unwrap();
-        zip.finish().unwrap();
+        zip.write_all(iwa_bytes)?;
+        zip.finish()?;
+        Ok(())
     }
 }
