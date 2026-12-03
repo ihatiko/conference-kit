@@ -3,7 +3,7 @@ use super::render::images::render_image;
 use super::render::shapes::{render_shape, SvgFragment};
 use super::render::svg_doc::{assemble_svg, ConversionWarning};
 use super::render::text::{font_width, render_text_block, split_into_runs, Align, RunStyle, StyledRun, TextBox};
-use super::render::{builds, charts, rasterize, tables};
+use super::render::{builds, charts, rasterize};
 use super::{schema, slide_tree};
 use schema::tsch::generated;
 use crate::deck::{Slide, SlideContent};
@@ -13,6 +13,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use prost::Message;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+#[path = "table_drawable.rs"]
+mod table_drawable;
 
 /// `message_type` ids as published by `dunhamsteve/iwork` in
 /// `index/common.go` (the shared TSD/TSWP/TSCH/TST registry that
@@ -26,6 +29,7 @@ use std::path::Path;
 /// | 3004  | `TSD.ShapeArchive`            |
 /// | 3005  | `TSD.ImageArchive`            |
 /// | 3008  | `TSD.GroupArchive`            |
+/// | 3009  | `TSD.ConnectionLineArchive`   |
 /// | 5021  | `TSCH.ChartDrawableArchive`   |
 /// | 6000  | `TST.TableInfoArchive`        |
 /// | 11006 | `TSP.PackageMetadata`         |
@@ -44,6 +48,8 @@ mod message_type {
     pub const SHAPE: u32 = 3004;
     pub const IMAGE: u32 = 3005;
     pub const GROUP: u32 = 3008;
+    /// A line joining two drawables; its own `super` is the drawn path.
+    pub const CONNECTION_LINE: u32 = 3009;
     pub const CHART_DRAWABLE: u32 = 5021;
     pub const CHART_AXIS_NON_STYLE: u32 = 5027;
     pub const TABLE_INFO: u32 = 6000;
@@ -86,11 +92,6 @@ fn is_slide_size(w: f32, h: f32) -> bool {
     (1.0..=100_000.0).contains(&w) && (1.0..=100_000.0).contains(&h) && (0.1..=10.0).contains(&(w / h))
 }
 
-/// Tables beyond these are not slide content, and their sizes come from the
-/// file: a crafted row count would otherwise allocate gigabytes.
-const MAX_TABLE_ROWS: u32 = 10_000;
-const MAX_TABLE_COLUMNS: u32 = 1_000;
-
 /// The longest side, in pixels, a chart is rasterized at; larger charts
 /// render at a lower scale instead of a bigger image.
 const MAX_CHART_PX: f32 = 8192.0;
@@ -106,6 +107,13 @@ const TARGET_WIDTH_PX: u32 = 1920;
 
 /// Guards style inheritance against a corrupt file whose parents form a cycle.
 const MAX_STYLE_DEPTH: usize = 32;
+
+/// A pixel count, rounded. Callers pass sizes already bounded by
+/// `is_slide_size` or `MAX_CHART_PX`, so the cast cannot overflow.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "the size is bounded and non-negative; `as` saturates the rest")]
+const fn whole_px(size: f64) -> u32 {
+    size.round() as u32
+}
 
 /// Renders every slide of a `.key` package to one PNG per build step, with
 /// no dependency on Keynote.app being installed.
@@ -139,7 +147,7 @@ fn render_at_width(path: &Path, target_width_px: u32) -> Result<Vec<Slide>, Pipe
     let renderer = Renderer::new(path, &archive);
     let (width, height) = renderer.slide_size;
     let px_width = target_width_px;
-    let px_height = (target_width_px as f32 * height / width).round().max(1.0) as u32;
+    let px_height = whole_px(f64::from(target_width_px) * f64::from(height) / f64::from(width)).max(1);
 
     let render_slide = |node: &slide_tree::SlideNode| -> Result<Slide, PipelineError> {
         let frame_sets = builds::frames(&archive, node);
@@ -277,7 +285,7 @@ impl<'a> Renderer<'a> {
                         "drawable {id} is not a decodable TSWP.ShapeInfoArchive"
                     ))
                 })?;
-                self.render_shape_with_text(id, &info, out)?
+                self.render_shape_with_text(id, &info, out)?;
             }
             // A title or body placeholder: a text shape like any other.
             // Hidden placeholders are not in the slide's drawables at all.
@@ -287,9 +295,17 @@ impl<'a> Renderer<'a> {
                         "drawable {id} is not a decodable KN.PlaceholderArchive"
                     ))
                 })?;
-                self.render_shape_with_text(id, &placeholder.super_, out)?
+                self.render_shape_with_text(id, &placeholder.super_, out)?;
             }
             message_type::IMAGE => out.push(Ok(self.render_image_drawable(id)?)),
+            message_type::CONNECTION_LINE => {
+                let line = self.decode::<schema::tsd::ConnectionLineArchive>(id).ok_or_else(|| {
+                    PipelineError::KeynoteRenderFailed(format!(
+                        "drawable {id} is not a decodable TSD.ConnectionLineArchive"
+                    ))
+                })?;
+                out.push(Ok(self.shape_fragment(&line.super_)?));
+            }
             message_type::CHART_DRAWABLE => out.push(Ok(self.render_chart(id, message)?)),
             message_type::GROUP => {
                 if depth >= MAX_GROUP_DEPTH {
@@ -328,6 +344,7 @@ impl<'a> Renderer<'a> {
             message_type::PLACEHOLDER => self.decode::<schema::kn::PlaceholderArchive>(id)?.super_.super_.super_.geometry,
             message_type::IMAGE => self.decode::<schema::tsd::ImageArchive>(id)?.super_.geometry,
             message_type::GROUP => self.decode::<schema::tsd::GroupArchive>(id)?.super_.geometry,
+            message_type::CONNECTION_LINE => self.decode::<schema::tsd::ConnectionLineArchive>(id)?.super_.super_.geometry,
             message_type::CHART_DRAWABLE => self.decode::<schema::tsch::ChartDrawableArchive>(id)?.super_?.geometry,
             message_type::TABLE_INFO => self.decode::<schema::tst::TableInfoArchive>(id)?.super_.geometry,
             _ => None,
@@ -613,12 +630,14 @@ impl<'a> Renderer<'a> {
         // deck into the Keynote.app fallback, the exact silent degradation
         // the native path exists to avoid.
         let failed = |e: PipelineError| PipelineError::KeynoteRenderFailed(format!("{owner} data could not be read: {e}"));
-        let mut package = self.package.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if package.is_none() {
-            *package = Some(archive::open_package(self.key_path).map_err(failed)?);
-        }
-        let zip = package.as_mut().expect("opened just above");
-        archive::read_data(zip, &format!("Data/{file_name}")).map_err(failed)
+        let mut package = self.package.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let zip = match &mut *package {
+            Some(zip) => zip,
+            empty => empty.insert(archive::open_package(self.key_path).map_err(failed)?),
+        };
+        let data = archive::read_data(zip, &format!("Data/{file_name}"));
+        drop(package);
+        data.map_err(failed)
     }
 
     /// The picture of an image fill, laid into `geometry`'s frame by the
@@ -633,6 +652,7 @@ impl<'a> Renderer<'a> {
         outline: &str,
     ) -> Result<Option<SvgFragment>, PipelineError> {
         use schema::tsd::image_fill_archive::ImageFillTechnique;
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(image) = fill.and_then(|f| f.image.as_ref()) else { return Ok(None) };
         let Some(data) = &image.imagedata else { return Ok(None) };
         let (bytes, mime) = self.data_bytes(owner, data.identifier)?;
@@ -643,7 +663,6 @@ impl<'a> Renderer<'a> {
             .map(|s| (s.width, s.height))
             .filter(|&(fw, fh)| fw > 0.0 && fh > 0.0)
             .unwrap_or((w, h));
-        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         let technique = ImageFillTechnique::try_from(image.technique.unwrap_or(0)).unwrap_or(ImageFillTechnique::NaturalSize);
@@ -674,223 +693,6 @@ impl<'a> Renderer<'a> {
             r#"<defs>{defs}<clipPath id="fill{id}">{outline}</clipPath></defs><g clip-path="url(#fill{id})">{}</g>"#,
             turned.0
         ))))
-    }
-
-    /// A table as one fill rectangle and one text block per cell. Cell
-    /// values this renderer cannot show are skipped with a warning; a model
-    /// that does not decode is a failed conversion.
-    fn render_table(
-        &self,
-        id: u64,
-        out: &mut Vec<Result<SvgFragment, ConversionWarning>>,
-    ) -> Result<(), PipelineError> {
-        let failed = |what: String| PipelineError::KeynoteRenderFailed(format!("table {id}: {what}"));
-        let info = self
-            .decode_as::<schema::tst::TableInfoArchive>(id, message_type::TABLE_INFO)
-            .ok_or_else(|| failed("not a decodable TST.TableInfoArchive".into()))?;
-        let model = self
-            .decode_as::<schema::tst::TableModelArchive>(info.table_model.identifier, message_type::TABLE_MODEL)
-            .ok_or_else(|| failed("model is not a decodable TST.TableModelArchive".into()))?;
-        let store = &model.data_store;
-
-        if model.number_of_rows > MAX_TABLE_ROWS || model.number_of_columns > MAX_TABLE_COLUMNS {
-            return Err(failed(format!(
-                "a {}×{} table is beyond what a slide can show",
-                model.number_of_rows, model.number_of_columns
-            )));
-        }
-        let (table_x, table_y, _, _) = geometry_box(info.super_.geometry.as_ref());
-        let row_sizes = self.header_sizes(
-            store.row_headers.buckets.iter().map(|r| r.identifier),
-            model.number_of_rows,
-            model.default_row_height as f32,
-        );
-        let column_sizes = self.header_sizes(
-            [store.column_headers.identifier],
-            model.number_of_columns,
-            model.default_column_width as f32,
-        );
-        let offsets = |sizes: &[f32], origin: f32| {
-            sizes.iter().scan(origin, |at, size| Some(std::mem::replace(at, *at + size))).collect::<Vec<_>>()
-        };
-        let (row_tops, column_lefts) = (offsets(&row_sizes, table_y), offsets(&column_sizes, table_x));
-
-        let strings = self.data_list(store.string_table.identifier);
-        let styles = self.data_list(store.style_table.identifier);
-        let formats = self.data_list(store.cell_format_table.as_ref().unwrap_or(&store.format_table).identifier);
-        let document = self
-            .by_id
-            .values()
-            .find(|m| m.message_type == message_type::DOCUMENT)
-            .and_then(|m| schema::kn::DocumentArchive::decode(m.payload.as_slice()).ok())
-            .map(|d| d.super_.super_);
-        let locale = document.as_ref().and_then(|d| d.locale_identifier.clone()).unwrap_or_else(|| "en_US".into());
-        let symbols = document.and_then(|d| d.formatting_symbols).unwrap_or_default();
-        let banded_fill = self
-            .inherited(model.table_style.identifier, |m| {
-                (m.message_type == message_type::TABLE_STYLE).then_some(())?;
-                let s = schema::tst::TableStyleArchive::decode(m.payload.as_slice()).ok()?;
-                Some((s.super_.parent.map(|r| r.identifier), s.table_properties))
-            })
-            .filter(|p| p.banded_rows == Some(true))
-            .and_then(|p| p.banded_fill);
-
-        let tile_first_row = tables::tile_first_rows(store);
-        let mut cells: HashMap<(usize, usize), tables::Cell> = HashMap::new();
-        for tile_ref in &store.tiles.tiles {
-            let tile = self
-                .decode_as::<schema::tst::Tile>(tile_ref.tile.identifier, message_type::TILE)
-                .ok_or_else(|| failed(format!("tile {} is not a decodable TST.Tile", tile_ref.tile.identifier)))?;
-            for row in &tile.row_infos {
-                let (Some(buffer), Some(row_offsets)) = (&row.cell_storage_buffer_v5, &row.cell_offsets_v5) else {
-                    out.push(Err(ConversionWarning(format!(
-                        "table {id} stores cells in a pre-Keynote-14 format; the table is skipped"
-                    ))));
-                    return Ok(());
-                };
-                let row_index = tile_first_row(tile_ref.tileid) + row.tile_row_index as usize;
-                for (column, cell) in tables::row_cells(row_offsets, buffer) {
-                    cells.insert((row_index, column), cell);
-                }
-            }
-        }
-
-        let header_rows = model.number_of_header_rows.unwrap_or(0) as usize;
-        let header_columns = model.number_of_header_columns.unwrap_or(0) as usize;
-        let footer_start = (model.number_of_rows as usize).saturating_sub(model.number_of_footer_rows.unwrap_or(0) as usize);
-        for (row, (&top, &height)) in row_tops.iter().zip(&row_sizes).enumerate() {
-            for (column, (&left, &width)) in column_lefts.iter().zip(&column_sizes).enumerate() {
-                let (zone_cell, zone_text) = if row < header_rows {
-                    (&model.header_row_style, &model.header_row_text_style)
-                } else if column < header_columns {
-                    (&model.header_column_style, &model.header_column_text_style)
-                } else if row >= footer_start {
-                    (&model.footer_row_style, &model.footer_row_text_style)
-                } else {
-                    (&model.body_cell_style, &model.body_text_style)
-                };
-                let body = row >= header_rows && column >= header_columns && row < footer_start;
-                let cell = cells.get(&(row, column));
-                let own = |key: Option<u32>| key.and_then(|k| styles.get(&k)).and_then(|e| e.reference.as_ref());
-
-                let mut cell_props = merged([
-                    self.cell_style(zone_cell.identifier),
-                    own(cell.and_then(|c| c.cell_style)).and_then(|r| self.cell_style(r.identifier)),
-                ])
-                .unwrap_or_default();
-                if body && (row - header_rows) % 2 == 1 {
-                    if let Some(fill) = &banded_fill {
-                        cell_props.cell_fill = Some(fill.clone());
-                    }
-                }
-                let area = schema::tsd::GeometryArchive {
-                    position: Some(schema::tsp::Point { x: left, y: top }),
-                    size: Some(schema::tsp::Size { width, height }),
-                    ..Default::default()
-                };
-                out.push(Ok(render_shape(&area, None, cell_props.cell_fill.as_ref(), None, None)));
-
-                let format = cell.and_then(|c| c.format).and_then(|k| formats.get(&k)).and_then(|e| e.format.as_ref());
-                let (text, red) = match cell.map(|c| &c.value) {
-                    Some(tables::CellValue::Text(key)) => {
-                        (strings.get(key).and_then(|e| e.string.clone()).unwrap_or_default(), false)
-                    }
-                    Some(tables::CellValue::Number(value)) => tables::format_number(*value, format, &symbols),
-                    Some(tables::CellValue::Date(seconds)) => (tables::format_date(*seconds, format, &symbols), false),
-                    Some(tables::CellValue::Duration(seconds)) => (tables::format_duration(*seconds, format, &locale), false),
-                    Some(tables::CellValue::Unsupported(kind)) => {
-                        out.push(Err(ConversionWarning(format!(
-                            "table {id} cell ({row}, {column}) has value type {kind}, which is not rendered"
-                        ))));
-                        continue;
-                    }
-                    Some(tables::CellValue::Empty) | None => continue,
-                };
-                let text_style = own(cell.and_then(|c| c.text_style)).unwrap_or(zone_text).identifier;
-                let padding = cell_props.padding.unwrap_or_default();
-                let (pad_left, pad_top) = (padding.left.unwrap_or(0.0), padding.top.unwrap_or(0.0));
-                let text_area = TextBox {
-                    x: left + pad_left,
-                    y: top + pad_top,
-                    width: width - pad_left - padding.right.unwrap_or(0.0),
-                    height: height - pad_top - padding.bottom.unwrap_or(0.0),
-                    valign: Align::from_vertical(cell_props.vertical_alignment),
-                };
-                // An accounting format holds its currency symbol at the cell's
-                // left edge and the number at the right.
-                let edge = match (cell.map(|c| &c.value), format) {
-                    (Some(tables::CellValue::Number(_)), Some(format)) => tables::accounting_symbol(format, &symbols),
-                    _ => None,
-                };
-                let cell_style = |align: Option<Align>| {
-                    let mut style = self.run_style(&StyledRun { text: "", para_ref: Some(text_style), char_ref: None });
-                    if let Some(align) = align {
-                        style.align = align;
-                    }
-                    style
-                };
-                if let Some(symbol) = &edge {
-                    out.push(Ok(render_text_block(
-                        &split_into_runs(symbol, None, None),
-                        |_| cell_style(Some(Align::Start)),
-                        &text_area,
-                        &font_width,
-                    )));
-                }
-                let runs = split_into_runs(&text, None, None);
-                out.push(Ok(render_text_block(
-                    &runs,
-                    |_| {
-                        let mut style = cell_style(edge.as_ref().map(|_| Align::End));
-                        if red {
-                            style.chars.get_or_insert_default().font_color = Some(schema::tsp::Color {
-                                model: schema::tsp::color::ColorModel::Rgb as i32,
-                                r: Some(1.0),
-                                g: Some(0.0),
-                                b: Some(0.0),
-                                ..Default::default()
-                            });
-                        }
-                        style
-                    },
-                    &text_area,
-                    &font_width,
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// Row heights or column widths: each bucket's recorded sizes, the
-    /// table default for any index without one.
-    fn header_sizes(&self, buckets: impl IntoIterator<Item = u64>, count: u32, default: f32) -> Vec<f32> {
-        let mut sizes = vec![default; count as usize];
-        for bucket in buckets {
-            let Some(bucket) = self.decode_as::<schema::tst::HeaderStorageBucket>(bucket, message_type::HEADER_STORAGE_BUCKET)
-            else {
-                continue;
-            };
-            for header in bucket.headers {
-                if let Some(size) = sizes.get_mut(header.index as usize).filter(|_| header.size > 0.0) {
-                    *size = header.size;
-                }
-            }
-        }
-        sizes
-    }
-
-    fn data_list(&self, id: u64) -> HashMap<u32, schema::tst::table_data_list::ListEntry> {
-        self.decode_as::<schema::tst::TableDataList>(id, message_type::TABLE_DATA_LIST)
-            .map(|list| list.entries.into_iter().map(|e| (e.key, e)).collect())
-            .unwrap_or_default()
-    }
-
-    fn cell_style(&self, id: u64) -> Option<schema::tst::CellStylePropertiesArchive> {
-        self.inherited(id, |m| {
-            (m.message_type == message_type::CELL_STYLE).then_some(())?;
-            let s = schema::tst::CellStyleArchive::decode(m.payload.as_slice()).ok()?;
-            Some((s.super_.parent.map(|r| r.identifier), s.cell_properties))
-        })
     }
 
     /// An axis' steps, bounds and scale live in its non-style, through
@@ -962,16 +764,17 @@ impl<'a> Renderer<'a> {
         // chart renders at CHART_SCALE px per point so it stays sharp.
         let [left, top, right, bottom] = [3.0, 1.0, 1.0, 2.0].map(|lines| lines * font_size);
         let (full_w, full_h) = (w + left + right, h + top + bottom);
-        let k = CHART_SCALE.min(MAX_CHART_PX / full_w.max(full_h).max(1.0));
-        spec.style.label_font = Some(((font_size * k) as f64, family));
-        spec.style.plot_insets = Some([left, top, right, bottom].map(|m| (m * k) as f64));
+        let px_per_point = CHART_SCALE.min(MAX_CHART_PX / full_w.max(full_h).max(1.0));
+        spec.style.label_font = Some((f64::from(font_size * px_per_point), family));
+        spec.style.plot_insets = Some([left, top, right, bottom].map(|margin| f64::from(margin * px_per_point)));
         let axis = chart.value_axis_nonstyles.first().and_then(|r| self.axis_non_style(r.identifier));
         spec.style.value_axis = Some(charts::value_axis(&axis.unwrap_or_default()));
 
         // Propagates as ChartRenderFailed, untouched: a chart we recognized
         // and could not draw is a real failure. Turning it into a warning
         // would report the deck as converted with the chart just missing.
-        let png = chart_render::render_chart_png(&spec, (full_w * k).round() as u32, (full_h * k).round() as u32)?;
+        let (px_w, px_h) = (whole_px(f64::from(full_w * px_per_point)), whole_px(f64::from(full_h * px_per_point)));
+        let png = chart_render::render_chart_png(&spec, px_w, px_h)?;
         Ok(render_image(&png, "image/png", x - left, y - top, full_w, full_h, "none"))
     }
 }
@@ -1007,7 +810,7 @@ fn turned_bounds(geometry: &schema::tsd::GeometryArchive) -> (f32, f32, f32, f32
     let (x, y, w, h) = geometry_box(Some(geometry));
     let radians = geometry.angle.unwrap_or(0.0).to_radians();
     let (sin, cos) = (radians.sin().abs(), radians.cos().abs());
-    let (tw, th) = (w * cos + h * sin, w * sin + h * cos);
+    let (tw, th) = (w.mul_add(cos, h * sin), w.mul_add(sin, h * cos));
     (x + (w - tw) / 2.0, y + (h - th) / 2.0, tw, th)
 }
 
@@ -1027,10 +830,10 @@ fn rotated(fragment: SvgFragment, geometry: Option<&schema::tsd::GeometryArchive
 /// onto it.
 fn group_transform(geometry: Option<&schema::tsd::GeometryArchive>, children: &[(f32, f32, f32, f32)]) -> String {
     let (x, y, w, h) = geometry_box(geometry);
-    let mut transform = format!("translate({x} {y})");
+    let mut transform = vec![format!("translate({x} {y})")];
     let angle = geometry.and_then(|g| g.angle).unwrap_or(0.0);
     if angle != 0.0 {
-        transform.push_str(&format!(" rotate({angle} {} {})", w / 2.0, h / 2.0));
+        transform.push(format!(" rotate({angle} {} {})", w / 2.0, h / 2.0));
     }
     let bounds = children.iter().copied().reduce(|(ax, ay, aw, ah), (bx, by, bw, bh)| {
         let (left, top) = (ax.min(bx), ay.min(by));
@@ -1039,10 +842,10 @@ fn group_transform(geometry: Option<&schema::tsd::GeometryArchive>, children: &[
     if let Some((_, _, bw, bh)) = bounds.filter(|&(_, _, bw, bh)| bw > 0.0 && bh > 0.0 && w > 0.0 && h > 0.0) {
         let (sx, sy) = (w / bw, h / bh);
         if (sx - 1.0).abs() > 0.001 || (sy - 1.0).abs() > 0.001 {
-            transform.push_str(&format!(" scale({sx} {sy})"));
+            transform.push(format!(" scale({sx} {sy})"));
         }
     }
-    transform
+    transform.concat()
 }
 
 /// Each top-level field of an encoded message: its number and its bytes,
@@ -1062,8 +865,8 @@ fn wire_fields(mut buf: &[u8]) -> Option<Vec<(u32, &[u8])>> {
 
 fn geometry_box(geometry: Option<&schema::tsd::GeometryArchive>) -> (f32, f32, f32, f32) {
     let Some(geometry) = geometry else { return (0.0, 0.0, 0.0, 0.0) };
-    let (x, y) = geometry.position.as_ref().map(|p| (p.x, p.y)).unwrap_or((0.0, 0.0));
-    let (w, h) = geometry.size.as_ref().map(|s| (s.width, s.height)).unwrap_or((0.0, 0.0));
+    let (x, y) = geometry.position.as_ref().map_or((0.0, 0.0), |p| (p.x, p.y));
+    let (w, h) = geometry.size.as_ref().map_or((0.0, 0.0), |s| (s.width, s.height));
     (x, y, w, h)
 }
 
@@ -1079,7 +882,7 @@ fn extension_bytes(payload: &[u8], field_number: u32) -> Option<&[u8]> {
     while buf.has_remaining() {
         let (tag, wire_type) = decode_key(&mut buf).ok()?;
         if tag == field_number && wire_type == WireType::LengthDelimited {
-            let len = decode_varint(&mut buf).ok()? as usize;
+            let len = usize::try_from(decode_varint(&mut buf).ok()?).ok()?;
             return buf.get(..len);
         }
         skip_field(wire_type, tag, &mut buf, DecodeContext::default()).ok()?;
@@ -1088,8 +891,11 @@ fn extension_bytes(payload: &[u8], field_number: u32) -> Option<&[u8]> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unnecessary_wraps, reason = "company standard: every test returns a Result, even one with nothing to propagate")]
 mod tests {
     use super::*;
+    use image::ImageDecoder;
+    use std::error::Error;
     use std::io::Write;
 
     /// Small enough that a debug-build resvg pass is instant. Nothing these
@@ -1100,63 +906,74 @@ mod tests {
     /// One `TSP.ArchiveInfo` envelope plus the payload its single
     /// `message_infos` entry declares — the same record shape
     /// `archive::parse_messages` walks (mirrors that module's test helper).
-    fn envelope(identifier: u64, message_type: u32, payload: &[u8]) -> Vec<u8> {
+    fn envelope(identifier: u64, message_type: u32, payload: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
         let info = schema::tsp::ArchiveInfo {
             identifier: Some(identifier),
             message_infos: vec![schema::tsp::MessageInfo {
                 r#type: message_type,
                 version: vec![],
-                length: payload.len() as u32,
+                length: u32::try_from(payload.len())?,
                 field_infos: vec![],
                 object_references: vec![],
                 data_references: vec![],
             }],
         };
-        let mut info_bytes = Vec::new();
-        info.encode(&mut info_bytes).unwrap();
+        let info_bytes = info.encode_to_vec();
 
         let mut stream = Vec::new();
-        prost::encode_length_delimiter(info_bytes.len(), &mut stream).unwrap();
+        prost::encode_length_delimiter(info_bytes.len(), &mut stream)?;
         stream.extend_from_slice(&info_bytes);
         stream.extend_from_slice(payload);
-        stream
+        Ok(stream)
     }
 
-    fn snappy_frame(raw: &[u8]) -> Vec<u8> {
-        let compressed = snap::raw::Encoder::new().compress_vec(raw).unwrap();
-        let len = compressed.len() as u32;
-        let mut frame = vec![
-            0x00,
-            (len & 0xff) as u8,
-            ((len >> 8) & 0xff) as u8,
-            ((len >> 16) & 0xff) as u8,
-        ];
+    fn snappy_frame(raw: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+        let compressed = snap::raw::Encoder::new().compress_vec(raw)?;
+        let [low, middle, high, _] = u32::try_from(compressed.len())?.to_le_bytes();
+        let mut frame = vec![0x00, low, middle, high];
         frame.extend_from_slice(&compressed);
-        frame
+        Ok(frame)
     }
 
     fn encoded<T: Message>(message: &T) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        message.encode(&mut bytes).unwrap();
-        bytes
+        message.encode_to_vec()
     }
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
+    fn temp_dir(name: &str) -> Result<std::path::PathBuf, Box<dyn Error>> {
         let dir = std::env::temp_dir().join(format!(
             "presenter-kit-keynote-native-{name}-{}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
     }
 
-    fn write_key(path: &Path, stream: &[u8]) {
-        let file = std::fs::File::create(path).unwrap();
+    fn write_key(path: &Path, stream: &[u8]) -> Result<(), Box<dyn Error>> {
+        let file = std::fs::File::create(path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Index/Document.iwa", zip::write::FileOptions::<()>::default())
-            .unwrap();
-        zip.write_all(&snappy_frame(stream)).unwrap();
-        zip.finish().unwrap();
+        zip.start_file("Index/Document.iwa", zip::write::FileOptions::<()>::default())?;
+        zip.write_all(&snappy_frame(stream)?)?;
+        zip.finish()?;
+        Ok(())
+    }
+
+    /// Writes `stream` as a `.key` in a fresh directory, renders it at the
+    /// test width and removes the directory again.
+    fn render_stream(name: &str, stream: &[u8]) -> Result<Vec<Slide>, Box<dyn Error>> {
+        let dir = temp_dir(name)?;
+        let key_path = dir.join("fixture.key");
+        write_key(&key_path, stream)?;
+        let slides = render_at_width(&key_path, TEST_WIDTH_PX);
+        std::fs::remove_dir_all(&dir)?;
+        Ok(slides?)
+    }
+
+    /// The first slide's frames, as base64 PNGs.
+    fn first_frames(slides: &[Slide]) -> Result<&[String], Box<dyn Error>> {
+        match slides.first().map(|slide| &slide.content) {
+            Some(SlideContent::ImageFrames { base64_pngs }) => Ok(base64_pngs),
+            other => Err(format!("native Keynote slides must render as ImageFrames, got {other:?}").into()),
+        }
     }
 
     fn geometry(x: f32, y: f32, w: f32, h: f32) -> schema::tsd::GeometryArchive {
@@ -1213,237 +1030,165 @@ mod tests {
 
     /// A one-slide deck the way Keynote stores it: `KN.ShowArchive` (id 2)
     /// lists slide node 3, which points at the `KN.SlideArchive` (id 1).
-    fn deck_with_size(slide: &schema::kn::SlideArchive, size: schema::tsp::Size) -> Vec<u8> {
+    fn deck_with_size(slide: &schema::kn::SlideArchive, size: schema::tsp::Size) -> Result<Vec<u8>, Box<dyn Error>> {
         let show = schema::kn::ShowArchive {
             slide_tree: schema::kn::SlideTreeArchive { slides: vec![reference(3)], ..Default::default() },
             size,
             ..Default::default()
         };
         let node = schema::kn::SlideNodeArchive { slide: Some(reference(1)), ..Default::default() };
-        let mut stream = envelope(2, message_type::SHOW, &encoded(&show));
-        stream.extend(envelope(3, 4, &encoded(&node)));
-        stream.extend(envelope(1, 5, &encoded(slide)));
-        stream
+        let mut stream = envelope(2, message_type::SHOW, &encoded(&show))?;
+        stream.extend(envelope(3, 4, &encoded(&node))?);
+        stream.extend(envelope(1, 5, &encoded(slide))?);
+        Ok(stream)
     }
 
-    fn deck(slide: &schema::kn::SlideArchive) -> Vec<u8> {
+    fn deck(slide: &schema::kn::SlideArchive) -> Result<Vec<u8>, Box<dyn Error>> {
         deck_with_size(slide, schema::tsp::Size::default())
     }
 
     fn slide_with(drawable_ids: &[u64]) -> schema::kn::SlideArchive {
         schema::kn::SlideArchive {
-            drawables: drawable_ids
-                .iter()
-                .map(|id| schema::tsp::Reference { identifier: *id, ..Default::default() })
-                .collect(),
+            drawables: drawable_ids.iter().map(|id| reference(*id)).collect(),
             ..Default::default()
         }
     }
 
-    #[test]
-    fn render_keynote_native_produces_one_frame_per_slide_when_there_are_no_builds() {
-        let mut stream = deck(&slide_with(&[10]));
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0))));
-
-        let dir = temp_dir("nobuilds");
-        let key_path = dir.join("fixture.key");
-        write_key(&key_path, &stream);
-
-        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
-
-        assert_eq!(slides.len(), 1);
-        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
-            panic!("native Keynote slides must render as ImageFrames");
-        };
-        assert_eq!(base64_pngs.len(), 1, "a slide with no builds is a single frame");
-        assert!(!base64_pngs[0].is_empty());
-
-        std::fs::remove_dir_all(&dir).ok();
+    /// The first slide's full SVG and its warnings.
+    fn first_slide_svg(stream: &[u8]) -> Result<(String, Vec<ConversionWarning>), Box<dyn Error>> {
+        let archive = Archive { messages: archive::parse_messages(stream)? };
+        let renderer = Renderer::new(Path::new("unused.key"), &archive);
+        let nodes = slide_tree::slides(&archive)?;
+        let node = nodes.first().ok_or("the deck has no slide")?;
+        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
+        let fragments = renderer.frame_fragments(node, &visible)?;
+        Ok(assemble_svg(&fragments, 100.0, 100.0))
     }
 
     #[test]
-    fn a_slide_of_unfilled_shapes_does_not_rasterize_to_a_black_rectangle() {
+    fn test_render_keynote_native_without_builds_makes_one_frame_per_slide() -> Result<(), Box<dyn Error>> {
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0)))?);
+
+        let slides = render_stream("nobuilds", &stream)?;
+
+        assert_eq!(slides.len(), 1);
+        let frames = first_frames(&slides)?;
+        assert_eq!(frames.len(), 1, "a slide with no builds is a single frame");
+        assert_ne!(frames[0].len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_unfilled_shapes_slide_is_not_a_black_rectangle() -> Result<(), Box<dyn Error>> {
         // Keynote text placeholders are shapes with no fill. SVG defaults an
         // omitted `fill` to black, so getting this wrong turns every such
         // slide into a solid black card — the single most destructive way
         // this renderer can fail while still "succeeding".
-        let mut stream = deck(&slide_with(&[10]));
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 1024.0, 576.0))));
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 1024.0, 576.0)))?);
 
-        let dir = temp_dir("unfilled");
-        let key_path = dir.join("fixture.key");
-        write_key(&key_path, &stream);
+        let slides = render_stream("unfilled", &stream)?;
 
-        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
-
-        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
-            panic!("native Keynote slides must render as ImageFrames");
-        };
-        let png = STANDARD.decode(&base64_pngs[0]).unwrap();
-        let image = image::load_from_memory(&png).unwrap().to_rgba8();
+        let png = STANDARD.decode(&first_frames(&slides)?[0])?;
+        let image = image::load_from_memory(&png)?.to_rgba8();
         let centre = image.get_pixel(image.width() / 2, image.height() / 2);
-        assert_ne!(
-            centre.0,
-            [0, 0, 0, 255],
-            "an unfilled shape must not paint opaque black over the slide"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
+        assert_ne!(centre.0, [0, 0, 0, 255], "an unfilled shape must not paint opaque black over the slide");
+        Ok(())
     }
 
     #[test]
-    fn render_keynote_native_renders_one_frame_per_build_step() {
+    fn test_render_keynote_native_build_steps_make_one_frame_each() -> Result<(), Box<dyn Error>> {
         let slide = schema::kn::SlideArchive {
-            drawables: vec![
-                schema::tsp::Reference { identifier: 10, ..Default::default() },
-                schema::tsp::Reference { identifier: 11, ..Default::default() },
-            ],
-            builds: vec![schema::tsp::Reference { identifier: 30, ..Default::default() }],
-            build_chunks: vec![schema::kn::BuildChunkArchive {
-                build: schema::tsp::Reference { identifier: 30, ..Default::default() },
-                index: 0,
-                ..Default::default()
-            }],
+            drawables: vec![reference(10), reference(11)],
+            builds: vec![reference(30)],
+            build_chunks: vec![schema::kn::BuildChunkArchive { build: reference(30), index: 0, ..Default::default() }],
             ..Default::default()
         };
         let build = schema::kn::BuildArchive {
-            drawable: schema::tsp::Reference { identifier: 11, ..Default::default() },
+            drawable: reference(11),
             delivery: String::new(),
             duration: 0.0,
             attributes: schema::kn::BuildAttributesArchive::default(),
         };
 
-        let mut stream = deck(&slide);
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(0.0, 0.0, 50.0, 50.0, 40))));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&filled_shape(50.0, 0.0, 50.0, 50.0, 40))));
-        stream.extend(envelope(30, 8, &encoded(&build)));
-        stream.extend(envelope(40, 3015, &encoded(&red_shape_style())));
+        let mut stream = deck(&slide)?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(0.0, 0.0, 50.0, 50.0, 40)))?);
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&filled_shape(50.0, 0.0, 50.0, 50.0, 40)))?);
+        stream.extend(envelope(30, 8, &encoded(&build))?);
+        stream.extend(envelope(40, 3015, &encoded(&red_shape_style()))?);
 
-        let dir = temp_dir("builds");
-        let key_path = dir.join("fixture.key");
-        write_key(&key_path, &stream);
+        let slides = render_stream("builds", &stream)?;
 
-        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
-
-        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
-            panic!("native Keynote slides must render as ImageFrames");
-        };
-        assert_eq!(base64_pngs.len(), 2, "one frame before the build step and one after");
-        assert_ne!(
-            base64_pngs[0], base64_pngs[1],
-            "the build step must actually reveal a shape, not repeat the same picture"
-        );
-
-        std::fs::remove_dir_all(&dir).ok();
+        let frames = first_frames(&slides)?;
+        assert_eq!(frames.len(), 2, "one frame before the build step and one after");
+        assert_ne!(frames[0], frames[1], "the build step must actually reveal a shape, not repeat the same picture");
+        Ok(())
     }
 
     #[test]
-    fn render_keynote_native_skips_an_unhandled_drawable_but_still_renders_the_slide() {
-        let mut stream = deck(&slide_with(&[10, 11]));
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0))));
-        stream.extend(envelope(11, 424242, b"unrecognized drawable"));
+    fn test_render_keynote_native_unhandled_drawable_is_skipped_and_slide_renders() -> Result<(), Box<dyn Error>> {
+        let mut stream = deck(&slide_with(&[10, 11]))?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 100.0, 80.0)))?);
+        stream.extend(envelope(11, 424_242, b"unrecognized drawable")?);
 
-        let dir = temp_dir("unhandled");
-        let key_path = dir.join("fixture.key");
-        write_key(&key_path, &stream);
+        let slides = render_stream("unhandled", &stream)?;
 
-        let slides = render_at_width(&key_path, TEST_WIDTH_PX)
-            .expect("an unsupported element must be skipped, not fail the whole conversion");
-
-        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
-            panic!("native Keynote slides must render as ImageFrames");
-        };
-        assert_eq!(base64_pngs.len(), 1);
-        assert!(!base64_pngs[0].is_empty());
-
-        std::fs::remove_dir_all(&dir).ok();
+        let frames = first_frames(&slides)?;
+        assert_eq!(frames.len(), 1);
+        assert_ne!(frames[0].len(), 0);
+        Ok(())
     }
 
     #[test]
-    fn render_keynote_native_takes_the_output_aspect_ratio_from_the_show_archive() {
-        let mut stream =
-            deck_with_size(&slide_with(&[10]), schema::tsp::Size { width: 640.0, height: 480.0 });
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0))));
+    fn test_render_keynote_native_aspect_ratio_comes_from_the_show_archive() -> Result<(), Box<dyn Error>> {
+        let mut stream = deck_with_size(&slide_with(&[10]), schema::tsp::Size { width: 640.0, height: 480.0 })?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0)))?);
 
-        let dir = temp_dir("size");
-        let key_path = dir.join("fixture.key");
-        write_key(&key_path, &stream);
+        let slides = render_stream("size", &stream)?;
 
-        let slides = render_at_width(&key_path, TEST_WIDTH_PX).expect("a well-formed .key must render");
-
-        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
-            panic!("native Keynote slides must render as ImageFrames");
-        };
-        let png = STANDARD.decode(&base64_pngs[0]).unwrap();
-        let decoder =
-            image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png)).unwrap();
-        use image::ImageDecoder;
+        let png = STANDARD.decode(&first_frames(&slides)?[0])?;
+        let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(&png))?;
         // 4:3 comes from the ShowArchive's 640x480; the output is sized by
         // the requested target width, not by the slide's own point size.
         assert_eq!(decoder.dimensions(), (TEST_WIDTH_PX, TEST_WIDTH_PX * 3 / 4));
-
-        std::fs::remove_dir_all(&dir).ok();
+        Ok(())
     }
 
     #[test]
-    fn render_keynote_native_renders_shape_text_from_its_contained_storage() {
+    fn test_shape_text_renders_from_its_contained_storage() -> Result<(), Box<dyn Error>> {
         let info = schema::tswp::ShapeInfoArchive {
             super_: shape(10.0, 20.0, 200.0, 60.0),
-            contained_storage: Some(schema::tsp::Reference {
-                identifier: 12,
-                ..Default::default()
-            }),
+            contained_storage: Some(reference(12)),
         };
-        let storage = schema::tswp::StorageArchive {
-            text: vec!["Заголовок".into()],
-            ..Default::default()
-        };
-
-        let archive_messages = {
-            let mut stream = deck(&slide_with(&[11]));
-            stream.extend(envelope(11, message_type::SHAPE_INFO, &encoded(&info)));
-            stream.extend(envelope(12, 2001, &encoded(&storage)));
-            stream
-        };
+        let storage = schema::tswp::StorageArchive { text: vec!["Заголовок".into()], ..Default::default() };
+        let mut stream = deck(&slide_with(&[11]))?;
+        stream.extend(envelope(11, message_type::SHAPE_INFO, &encoded(&info))?);
+        stream.extend(envelope(12, 2001, &encoded(&storage))?);
 
         // Assert on the SVG the renderer builds, not on pixels: whether a
         // glyph actually paints depends on the machine's installed fonts.
-        let archive = Archive {
-            messages: archive::parse_messages(&archive_messages).unwrap(),
-        };
-        let renderer = Renderer::new(Path::new("unused.key"), &archive);
-        let node = &slide_tree::slides(&archive).unwrap()[0];
-        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
-
-        let fragments = renderer.frame_fragments(node, &visible).expect("a well-formed slide must render");
-        let (svg, warnings) = assemble_svg(&fragments, 100.0, 100.0);
+        let (svg, warnings) = first_slide_svg(&stream)?;
 
         assert!(warnings.is_empty(), "a texted shape must not warn: {warnings:?}");
         assert!(svg.contains(">Заголовок<"), "text content missing from {svg}");
         assert!(svg.contains("<rect "), "the shape itself must render too: {svg}");
-    }
-
-    /// The first slide's full SVG and its warnings.
-    fn first_slide_svg(stream: &[u8]) -> (String, Vec<ConversionWarning>) {
-        let archive = Archive { messages: archive::parse_messages(stream).unwrap() };
-        let renderer = Renderer::new(Path::new("unused.key"), &archive);
-        let node = &slide_tree::slides(&archive).unwrap()[0];
-        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
-        let fragments = renderer.frame_fragments(node, &visible).expect("a well-formed slide must render");
-        assemble_svg(&fragments, 100.0, 100.0)
+        Ok(())
     }
 
     #[test]
-    fn only_a_plausible_slide_size_is_taken_from_the_file() {
-        assert!(is_slide_size(1920.0, 1080.0));
-        assert!(!is_slide_size(0.01, 1000.0), "would be a ~2e9 px tall raster");
-        assert!(!is_slide_size(0.0, 768.0));
-        assert!(!is_slide_size(f32::NAN, 768.0));
-        assert!(!is_slide_size(1e9, 1e9));
+    fn test_is_slide_size_accepts_only_a_plausible_size() -> Result<(), Box<dyn Error>> {
+        // 0.01×1000 would be a ~2e9 px tall raster
+        let sizes = [(1920.0, 1080.0), (0.01, 1000.0), (0.0, 768.0), (f32::NAN, 768.0), (1e9, 1e9)];
+
+        let accepted = sizes.map(|(w, h)| is_slide_size(w, h));
+
+        assert_eq!(accepted, [true, false, false, false, false], "for {sizes:?}");
+        Ok(())
     }
 
     #[test]
-    fn a_title_placeholder_renders_its_text() {
+    fn test_title_placeholder_renders_its_text() -> Result<(), Box<dyn Error>> {
         let placeholder = schema::kn::PlaceholderArchive {
             super_: schema::tswp::ShapeInfoArchive {
                 super_: shape(10.0, 20.0, 200.0, 60.0),
@@ -1452,18 +1197,19 @@ mod tests {
             ..Default::default()
         };
         let storage = schema::tswp::StorageArchive { text: vec!["Заголовок".into()], ..Default::default() };
-        let mut stream = deck(&slide_with(&[11]));
-        stream.extend(envelope(11, message_type::PLACEHOLDER, &encoded(&placeholder)));
-        stream.extend(envelope(12, 2001, &encoded(&storage)));
+        let mut stream = deck(&slide_with(&[11]))?;
+        stream.extend(envelope(11, message_type::PLACEHOLDER, &encoded(&placeholder))?);
+        stream.extend(envelope(12, 2001, &encoded(&storage))?);
 
-        let (svg, warnings) = first_slide_svg(&stream);
+        let (svg, warnings) = first_slide_svg(&stream)?;
 
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(svg.contains(">Заголовок<"), "title missing from {svg}");
+        Ok(())
     }
 
     #[test]
-    fn an_empty_fill_in_a_shapes_own_style_overrides_the_parents_colour() {
+    fn test_empty_fill_in_own_style_overrides_the_parents_colour() -> Result<(), Box<dyn Error>> {
         let unfilled = schema::tsd::ShapeStyleArchive {
             super_: schema::tss::StyleArchive { parent: Some(reference(40)), ..Default::default() },
             shape_properties: Some(schema::tsd::ShapeStylePropertiesArchive {
@@ -1472,34 +1218,70 @@ mod tests {
             }),
             ..Default::default()
         };
-        let mut stream = deck(&slide_with(&[10]));
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(1.0, 0.0, 5.0, 5.0, 41))));
-        stream.extend(envelope(40, message_type::TSD_SHAPE_STYLE, &encoded(&red_shape_style())));
-        stream.extend(envelope(41, message_type::TSD_SHAPE_STYLE, &encoded(&unfilled)));
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&filled_shape(1.0, 0.0, 5.0, 5.0, 41)))?);
+        stream.extend(envelope(40, message_type::TSD_SHAPE_STYLE, &encoded(&red_shape_style()))?);
+        stream.extend(envelope(41, message_type::TSD_SHAPE_STYLE, &encoded(&unfilled))?);
 
-        let (svg, _) = first_slide_svg(&stream);
+        let (svg, _) = first_slide_svg(&stream)?;
 
         assert!(svg.contains(r#"<rect x="1" y="0" width="5" height="5" fill="none""#), "{svg}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_connection_line_renders_its_shape_without_a_warning() -> Result<(), Box<dyn Error>> {
+        let line = schema::tsd::ConnectionLineArchive {
+            super_: filled_shape(5.0, 6.0, 7.0, 8.0, 40),
+            connected_from: Some(reference(20)),
+            connected_to: Some(reference(21)),
+        };
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::CONNECTION_LINE, &encoded(&line))?);
+        stream.extend(envelope(40, message_type::TSD_SHAPE_STYLE, &encoded(&red_shape_style()))?);
+
+        let (svg, warnings) = first_slide_svg(&stream)?;
+
+        assert!(warnings.is_empty(), "a connection line is a handled drawable: {warnings:?}");
+        assert!(svg.contains(r#"<rect x="5" y="6" width="7" height="8""#), "{svg}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_connection_line_in_a_group_counts_with_its_frame() -> Result<(), Box<dyn Error>> {
+        let group = schema::tsd::GroupArchive { super_: shape(0.0, 0.0, 20.0, 10.0).super_, children: vec![reference(11)] };
+        let line = schema::tsd::ConnectionLineArchive { super_: shape(0.0, 0.0, 10.0, 5.0), ..Default::default() };
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group))?);
+        stream.extend(envelope(11, message_type::CONNECTION_LINE, &encoded(&line))?);
+
+        let (svg, _) = first_slide_svg(&stream)?;
+
+        assert!(svg.contains(r#"<g transform="translate(0 0) scale(2 2)">"#), "{svg}");
+        Ok(())
     }
 
     /// A renderer over a `.key` holding one picture, `Data/p.png`, as data 7.
-    fn with_picture<T>(name: &str, check: impl FnOnce(&Renderer) -> T) -> T {
-        let dir = temp_dir(name);
+    fn with_picture<T>(
+        name: &str,
+        check: impl FnOnce(&Renderer) -> Result<T, Box<dyn Error>>,
+    ) -> Result<T, Box<dyn Error>> {
+        let dir = temp_dir(name)?;
         let path = dir.join("pic.key");
-        let file = std::fs::File::create(&path).unwrap();
+        let file = std::fs::File::create(&path)?;
         let mut zip = zip::ZipWriter::new(file);
-        zip.start_file("Data/p.png", zip::write::FileOptions::<()>::default()).unwrap();
-        zip.write_all(b"png bytes").unwrap();
-        zip.finish().unwrap();
+        zip.start_file("Data/p.png", zip::write::FileOptions::<()>::default())?;
+        zip.write_all(b"png bytes")?;
+        zip.finish()?;
         let metadata = schema::tsp::PackageMetadata {
             datas: vec![schema::tsp::DataInfo { identifier: 7, file_name: Some("p.png".into()), ..Default::default() }],
             ..Default::default()
         };
         let archive = Archive {
-            messages: archive::parse_messages(&envelope(1, message_type::PACKAGE_METADATA, &encoded(&metadata))).unwrap(),
+            messages: archive::parse_messages(&envelope(1, message_type::PACKAGE_METADATA, &encoded(&metadata))?)?,
         };
         let result = check(&Renderer::new(&path, &archive));
-        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir)?;
         result
     }
 
@@ -1515,137 +1297,152 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_image_fill_is_laid_out_by_its_technique_and_cut_to_the_outline() {
-        use schema::tsd::image_fill_archive::ImageFillTechnique as T;
-        let frame = geometry(10.0, 20.0, 40.0, 30.0);
-        let fill_svg = |technique| {
-            with_picture(&format!("fill-{technique:?}"), |r| {
-                r.image_fill("test", Some(&picture_fill(technique)), Some(&frame), "<circle r=\"9\"/>").unwrap().unwrap().0
-            })
-        };
-
-        let natural = fill_svg(T::NaturalSize);
-        assert!(natural.contains(r#"<image x="28" y="34" width="4" height="2""#), "centred at its own size: {natural}");
-        assert!(natural.contains(r#"<circle r="9"/></clipPath>"#) && natural.contains("clip-path=\"url(#fill"), "{natural}");
-        let tiled = fill_svg(T::Tile);
-        assert!(tiled.contains(r#"patternUnits="userSpaceOnUse" x="10" y="20" width="4" height="2""#), "{tiled}");
-        assert!(tiled.contains(r#"<rect x="10" y="20" width="40" height="30" fill="url(#tile"#), "{tiled}");
-        assert!(fill_svg(T::Stretch).contains(r#"preserveAspectRatio="none""#));
-        assert!(fill_svg(T::ScaleToFit).contains(r#"preserveAspectRatio="xMidYMid meet""#));
-        assert!(fill_svg(T::ScaleToFill).contains(r#"preserveAspectRatio="xMidYMid slice""#));
+    /// The SVG of `fill` laid into `frame` and cut to `outline`.
+    fn fill_svg(
+        name: &str,
+        fill: &schema::tsd::FillArchive,
+        frame: &schema::tsd::GeometryArchive,
+        outline: &str,
+    ) -> Result<String, Box<dyn Error>> {
+        with_picture(name, |renderer| {
+            Ok(renderer.image_fill("test", Some(fill), Some(frame), outline)?.ok_or("a picture fill draws a picture")?.0)
+        })
     }
 
     #[test]
-    fn an_image_fill_takes_its_tint_and_the_frames_turn() {
+    fn test_image_fill_is_laid_out_by_its_technique_and_cut_to_the_outline() -> Result<(), Box<dyn Error>> {
+        use schema::tsd::image_fill_archive::ImageFillTechnique as T;
+        let frame = geometry(10.0, 20.0, 40.0, 30.0);
+        let technique_svg =
+            |technique| fill_svg(&format!("fill-{technique:?}"), &picture_fill(technique), &frame, "<circle r=\"9\"/>");
+
+        let natural = technique_svg(T::NaturalSize)?;
+        assert!(natural.contains(r#"<image x="28" y="34" width="4" height="2""#), "centred at its own size: {natural}");
+        assert!(natural.contains(r#"<circle r="9"/></clipPath>"#) && natural.contains("clip-path=\"url(#fill"), "{natural}");
+        let tiled = technique_svg(T::Tile)?;
+        assert!(tiled.contains(r#"patternUnits="userSpaceOnUse" x="10" y="20" width="4" height="2""#), "{tiled}");
+        assert!(tiled.contains(r#"<rect x="10" y="20" width="40" height="30" fill="url(#tile"#), "{tiled}");
+        for (technique, aspect) in [
+            (T::Stretch, r#"preserveAspectRatio="none""#),
+            (T::ScaleToFit, r#"preserveAspectRatio="xMidYMid meet""#),
+            (T::ScaleToFill, r#"preserveAspectRatio="xMidYMid slice""#),
+        ] {
+            let svg = technique_svg(technique)?;
+            assert!(svg.contains(aspect), "{technique:?}: {svg}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_image_fill_takes_its_tint_and_the_frames_turn() -> Result<(), Box<dyn Error>> {
         let mut fill = picture_fill(schema::tsd::image_fill_archive::ImageFillTechnique::Stretch);
-        fill.image.as_mut().unwrap().tint = Some(schema::tsp::Color { r: Some(1.0), g: Some(0.0), b: Some(0.0), a: Some(0.5), ..Default::default() });
+        fill.image.as_mut().ok_or("a picture fill")?.tint =
+            Some(schema::tsp::Color { r: Some(1.0), g: Some(0.0), b: Some(0.0), a: Some(0.5), ..Default::default() });
         let mut frame = geometry(0.0, 0.0, 20.0, 10.0);
         frame.angle = Some(30.0);
 
-        let svg = with_picture("tint", |r| r.image_fill("test", Some(&fill), Some(&frame), "<rect/>").unwrap().unwrap().0);
+        let svg = fill_svg("tint", &fill, &frame, "<rect/>")?;
 
         assert!(svg.contains(r#"<g transform="rotate(30 10 5)"><image"#), "{svg}");
-        let tint = svg.rfind("<rect x=\"0\"").expect("a tint over the picture");
-        assert!(tint > svg.find("<image").unwrap());
+        let tint = svg.rfind("<rect x=\"0\"").ok_or_else(|| format!("no tint over the picture: {svg}"))?;
+        let picture = svg.find("<image").ok_or_else(|| format!("no picture: {svg}"))?;
+        assert!(tint > picture, "the tint at {tint} must paint after the picture at {picture}: {svg}");
+        Ok(())
     }
 
     #[test]
-    fn a_groups_children_are_offset_by_the_group_origin() {
+    fn test_group_children_are_offset_by_the_group_origin() -> Result<(), Box<dyn Error>> {
         let group = schema::tsd::GroupArchive { super_: shape(30.0, 40.0, 10.0, 10.0).super_, children: vec![reference(11)] };
-        let mut stream = deck(&slide_with(&[10]));
-        stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0))));
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group))?);
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 10.0)))?);
 
-        let (svg, _) = first_slide_svg(&stream);
+        let (svg, _) = first_slide_svg(&stream)?;
 
         assert!(svg.contains(r#"<g transform="translate(30 40)"><rect x="0" y="0""#), "{svg}");
+        Ok(())
     }
 
     #[test]
-    fn a_group_turns_about_its_centre_and_stretches_children_onto_its_frame() {
+    fn test_group_turns_about_its_centre_and_stretches_children_onto_its_frame() -> Result<(), Box<dyn Error>> {
         let mut turned = shape(30.0, 40.0, 20.0, 10.0).super_;
-        turned.geometry.as_mut().unwrap().angle = Some(90.0);
+        turned.geometry.as_mut().ok_or("a framed group")?.angle = Some(90.0);
         let group = schema::tsd::GroupArchive { super_: turned, children: vec![reference(11)] };
-        let mut stream = deck(&slide_with(&[10]));
-        stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 5.0))));
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group))?);
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(0.0, 0.0, 10.0, 5.0)))?);
 
-        let (svg, _) = first_slide_svg(&stream);
+        let (svg, _) = first_slide_svg(&stream)?;
 
         assert!(svg.contains(r#"<g transform="translate(30 40) rotate(90 10 5) scale(2 2)">"#), "{svg}");
+        Ok(())
     }
 
     #[test]
-    fn a_turned_child_counts_with_its_turned_box_so_the_group_is_not_stretched() {
+    fn test_turned_child_counts_with_its_turned_box_so_the_group_is_not_stretched() -> Result<(), Box<dyn Error>> {
         let group = schema::tsd::GroupArchive { super_: shape(0.0, 0.0, 10.0, 20.0).super_, children: vec![reference(11)] };
         // 20×10 turned a quarter: covers 10×20, the group's own frame
         let mut child = shape(-5.0, 5.0, 20.0, 10.0);
-        child.super_.geometry.as_mut().unwrap().angle = Some(90.0);
-        let mut stream = deck(&slide_with(&[10]));
-        stream.extend(envelope(10, message_type::GROUP, &encoded(&group)));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&child)));
+        child.super_.geometry.as_mut().ok_or("a framed child")?.angle = Some(90.0);
+        let mut stream = deck(&slide_with(&[10]))?;
+        stream.extend(envelope(10, message_type::GROUP, &encoded(&group))?);
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&child))?);
 
-        let (svg, _) = first_slide_svg(&stream);
+        let (svg, _) = first_slide_svg(&stream)?;
 
         assert!(svg.contains(r#"<g transform="translate(0 0)">"#), "{svg}");
+        Ok(())
     }
 
     #[test]
-    fn frame_fragments_keeps_the_slides_z_order_not_the_visible_sets_iteration_order() {
-        let mut stream = deck(&slide_with(&[10, 11, 12]));
-        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(1.0, 0.0, 1.0, 1.0))));
-        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(2.0, 0.0, 1.0, 1.0))));
-        stream.extend(envelope(12, message_type::SHAPE, &encoded(&shape(3.0, 0.0, 1.0, 1.0))));
+    fn test_frame_fragments_keep_the_slides_z_order() -> Result<(), Box<dyn Error>> {
+        let mut stream = deck(&slide_with(&[10, 11, 12]))?;
+        stream.extend(envelope(10, message_type::SHAPE, &encoded(&shape(1.0, 0.0, 1.0, 1.0)))?);
+        stream.extend(envelope(11, message_type::SHAPE, &encoded(&shape(2.0, 0.0, 1.0, 1.0)))?);
+        stream.extend(envelope(12, message_type::SHAPE, &encoded(&shape(3.0, 0.0, 1.0, 1.0)))?);
 
-        let archive = Archive { messages: archive::parse_messages(&stream).unwrap() };
-        let renderer = Renderer::new(Path::new("unused.key"), &archive);
-        let node = &slide_tree::slides(&archive).unwrap()[0];
-        let visible: HashSet<u64> = node.drawable_refs.iter().copied().collect();
+        // the visible set is a HashSet: its iteration order must not leak
+        let (svg, _) = first_slide_svg(&stream)?;
 
-        let fragments = renderer.frame_fragments(node, &visible).expect("a well-formed slide must render");
-        let (svg, _) = assemble_svg(&fragments, 10.0, 10.0);
-
-        let first = svg.find(r#"x="1""#).unwrap();
-        let second = svg.find(r#"x="2""#).unwrap();
-        let third = svg.find(r#"x="3""#).unwrap();
-        assert!(first < second && second < third, "drawables must paint back-to-front: {svg}");
+        let at = |x: &str| svg.find(&format!(r#"x="{x}""#));
+        assert_eq!([at("1"), at("2"), at("3")].map(|at| at.is_some()), [true; 3], "{svg}");
+        assert!(at("1") < at("2") && at("2") < at("3"), "drawables must paint back-to-front: {svg}");
+        Ok(())
     }
 
     #[test]
-    fn render_keynote_native_returns_schema_unrecognized_for_a_non_key_zip() {
-        let dir = temp_dir("bad");
+    fn test_render_keynote_native_non_key_zip_is_schema_unrecognized() -> Result<(), Box<dyn Error>> {
+        let dir = temp_dir("bad")?;
         let bad_path = dir.join("not-a-key.key");
-        std::fs::write(&bad_path, b"definitely not a zip").unwrap();
+        std::fs::write(&bad_path, b"definitely not a zip")?;
 
-        let err = render_keynote_native(&bad_path).unwrap_err();
+        let result = render_keynote_native(&bad_path);
+        std::fs::remove_dir_all(&dir)?;
 
-        assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
-
-        std::fs::remove_dir_all(&dir).ok();
+        assert!(matches!(result, Err(PipelineError::KeynoteSchemaUnrecognized(_))), "{result:?}");
+        Ok(())
     }
 
     #[test]
-    fn render_keynote_native_returns_schema_unrecognized_when_no_slides_are_found() {
+    fn test_render_keynote_native_without_slides_is_schema_unrecognized() -> Result<(), Box<dyn Error>> {
         // A structurally valid .iwa carrying no KN.SlideArchive at all: the
         // envelope parsed, but the slide tree isn't where we expect it, so
         // the caller should be allowed to fall back rather than get an
         // empty deck.
-        let stream = envelope(1, 999999, b"not a slide");
-
-        let dir = temp_dir("noslides");
+        let stream = envelope(1, 999_999, b"not a slide")?;
+        let dir = temp_dir("noslides")?;
         let key_path = dir.join("fixture.key");
-        write_key(&key_path, &stream);
+        write_key(&key_path, &stream)?;
 
-        let err = render_keynote_native(&key_path).unwrap_err();
+        let result = render_keynote_native(&key_path);
+        std::fs::remove_dir_all(&dir)?;
 
-        assert!(matches!(err, PipelineError::KeynoteSchemaUnrecognized(_)));
-
-        std::fs::remove_dir_all(&dir).ok();
+        assert!(matches!(result, Err(PipelineError::KeynoteSchemaUnrecognized(_))), "{result:?}");
+        Ok(())
     }
 
     #[test]
-    fn extension_bytes_lifts_a_proto2_extension_field_prost_would_have_dropped() {
+    fn test_extension_bytes_lifts_a_proto2_extension_prost_drops() -> Result<(), Box<dyn Error>> {
         let chart = schema::tsch::ChartArchive {
             chart_type: Some(schema::tsch::ChartType::PieChartType2D as i32),
             ..Default::default()
@@ -1656,72 +1453,65 @@ mod tests {
         let mut payload = Vec::new();
         prost::encoding::encode_key(1, prost::encoding::WireType::LengthDelimited, &mut payload);
         prost::encoding::encode_varint(0, &mut payload);
-        prost::encoding::encode_key(
-            CHART_ARCHIVE_EXTENSION_FIELD,
-            prost::encoding::WireType::LengthDelimited,
-            &mut payload,
-        );
-        prost::encoding::encode_varint(chart_bytes.len() as u64, &mut payload);
+        prost::encoding::encode_key(CHART_ARCHIVE_EXTENSION_FIELD, prost::encoding::WireType::LengthDelimited, &mut payload);
+        prost::encoding::encode_varint(u64::try_from(chart_bytes.len())?, &mut payload);
         payload.extend_from_slice(&chart_bytes);
+        // the hand-encoded payload must still be a valid ChartDrawableArchive
+        schema::tsch::ChartDrawableArchive::decode(payload.as_slice())?;
 
-        let lifted = extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD)
-            .expect("the extension field must be found");
+        let lifted = extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD);
 
-        assert_eq!(lifted, chart_bytes.as_slice());
-        assert!(
-            schema::tsch::ChartDrawableArchive::decode(payload.as_slice())
-                .is_ok(),
-            "the hand-encoded payload must still be a valid ChartDrawableArchive"
-        );
+        assert_eq!(lifted, Some(chart_bytes.as_slice()));
+        Ok(())
     }
 
     #[test]
-    fn extension_bytes_is_none_when_the_field_is_absent() {
+    fn test_extension_bytes_absent_field_is_none() -> Result<(), Box<dyn Error>> {
         let payload = encoded(&shape(0.0, 0.0, 1.0, 1.0));
 
-        assert!(extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD).is_none());
+        assert_eq!(extension_bytes(&payload, CHART_ARCHIVE_EXTENSION_FIELD), None);
+        Ok(())
     }
 
     #[test]
-    fn merged_lets_a_child_replace_a_repeated_field_and_keeps_what_it_leaves_unset() {
+    fn test_merged_child_replaces_a_repeated_field_and_keeps_what_it_leaves_unset() -> Result<(), Box<dyn Error>> {
         let names = |rows: &[&str], columns: &[&str]| schema::tsch::ChartGridArchive {
-            row_name: rows.iter().map(|s| s.to_string()).collect(),
-            column_name: columns.iter().map(|s| s.to_string()).collect(),
+            row_name: rows.iter().map(ToString::to_string).collect(),
+            column_name: columns.iter().map(ToString::to_string).collect(),
             grid_row: vec![],
         };
 
         let parent = names(&["a", "b"], &["x"]);
         let child = names(&["c"], &[]);
-        let merged = merged([Some(parent), None, Some(child)]).unwrap();
+        let merged = merged([Some(parent), None, Some(child)]).ok_or("two layers merge into one")?;
 
         assert_eq!(merged.row_name, vec!["c"]);
         assert_eq!(merged.column_name, vec!["x"]);
+        Ok(())
     }
 
     #[test]
-    fn merged_takes_a_nested_message_whole_from_the_child() {
+    fn test_merged_takes_a_nested_message_whole_from_the_child() -> Result<(), Box<dyn Error>> {
         let color = |r: Option<f32>, g: Option<f32>| schema::tsp::Color { r, g, ..Default::default() };
         let fill = |c| schema::tsd::FillArchive { color: Some(c), ..Default::default() };
 
-        let merged = merged([Some(fill(color(Some(1.0), Some(1.0)))), Some(fill(color(Some(0.5), None)))]).unwrap();
+        let merged = merged([Some(fill(color(Some(1.0), Some(1.0)))), Some(fill(color(Some(0.5), None)))]);
 
-        assert_eq!(merged.color, Some(color(Some(0.5), None)));
+        assert_eq!(merged.and_then(|m| m.color), Some(color(Some(0.5), None)));
+        Ok(())
     }
 
     #[test]
-    fn axis_non_style_resolves_the_parent_chain() {
-        let non_style = |id: u64, parent: Option<u64>, props: generated::ChartAxisNonStyleArchive| {
+    fn test_axis_non_style_resolves_the_parent_chain() -> Result<(), Box<dyn Error>> {
+        let non_style = |id: u64, parent: Option<u64>, props: generated::ChartAxisNonStyleArchive| -> Result<RawMessage, Box<dyn Error>> {
             let mut payload = encoded(&schema::tsch::ChartAxisNonStyleArchive {
-                super_: Some(schema::tss::StyleArchive {
-                    parent: parent.map(|identifier| schema::tsp::Reference { identifier, ..Default::default() }),
-                    ..Default::default()
-                }),
+                super_: Some(schema::tss::StyleArchive { parent: parent.map(reference), ..Default::default() }),
             });
             let props = encoded(&props);
             prost::encoding::encode_key(STYLE_PROPERTIES_EXTENSION_FIELD, prost::encoding::WireType::LengthDelimited, &mut payload);
-            prost::encoding::encode_varint(props.len() as u64, &mut payload);
+            prost::encoding::encode_varint(u64::try_from(props.len())?, &mut payload);
             payload.extend_from_slice(&props);
-            RawMessage { identifier: id, message_type: message_type::CHART_AXIS_NON_STYLE, payload }
+            Ok(RawMessage { identifier: id, message_type: message_type::CHART_AXIS_NON_STYLE, payload })
         };
         let number = |v: f64| Some(schema::tsch::ChartsNsNumberDoubleArchive { number_archive: Some(v) });
         let archive = Archive {
@@ -1729,84 +1519,85 @@ mod tests {
                 non_style(1, Some(2), generated::ChartAxisNonStyleArchive {
                     tschchartaxisdefaultusermax: number(50.0),
                     ..Default::default()
-                }),
+                })?,
                 non_style(2, None, generated::ChartAxisNonStyleArchive {
                     tschchartaxisvaluenumberofmajorgridlines: Some(5),
                     tschchartaxisdefaultusermax: number(10.0),
                     ..Default::default()
-                }),
+                })?,
             ],
         };
         let renderer = Renderer::new(Path::new("chart.key"), &archive);
 
-        let props = renderer.axis_non_style(1).unwrap();
+        let props = renderer.axis_non_style(1).ok_or("the axis has a non-style")?;
 
         assert_eq!(props.tschchartaxisvaluenumberofmajorgridlines, Some(5));
         assert_eq!(props.tschchartaxisdefaultusermax.and_then(|n| n.number_archive), Some(50.0));
+        Ok(())
     }
 
     fn fixture(name: &str) -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/keynote/{name}.key"))
     }
 
-    /// Real files saved by Keynote 14 through AppleScript: one slide each on
+    /// Real files saved by Keynote 14 through `osascript`: one slide each on
     /// the "Белая" theme, which also ships a dozen master slides that must
     /// not turn into extra deck slides.
     #[test]
-    fn every_committed_keynote_fixture_renders_as_one_slide() {
+    fn test_every_committed_keynote_fixture_renders_as_one_slide() -> Result<(), Box<dyn Error>> {
         for name in ["text-and-shapes", "image", "table", "chart", "two-step-build"] {
             let slides = render_at_width(&fixture(name), TEST_WIDTH_PX)
-                .unwrap_or_else(|e| panic!("{name}.key should render natively: {e:?}"));
+                .map_err(|e| format!("{name}.key should render natively: {e:?}"))?;
             assert_eq!(slides.len(), 1, "{name}.key");
         }
+        Ok(())
     }
 
     #[test]
-    fn a_real_keynote_file_carries_its_presenter_notes() {
-        let slides = render_at_width(&fixture("text-and-shapes"), TEST_WIDTH_PX).unwrap();
+    fn test_real_keynote_file_carries_its_presenter_notes() -> Result<(), Box<dyn Error>> {
+        let slides = render_at_width(&fixture("text-and-shapes"), TEST_WIDTH_PX)?;
 
-        assert_eq!(slides[0].notes.as_deref(), Some("Первая заметка\nвторая строка"));
+        assert_eq!(slides.first().and_then(|s| s.notes.as_deref()), Some("Первая заметка\nвторая строка"));
+        Ok(())
     }
 
     /// Built from a pptx with two click-triggered "Appear" effects that
     /// Keynote.app imported and saved: one frame before any build, one per step.
     #[test]
-    fn a_real_keynote_build_renders_one_distinct_frame_per_step() {
-        let slides = render_at_width(&fixture("two-step-build"), TEST_WIDTH_PX).unwrap();
+    fn test_real_keynote_build_renders_one_distinct_frame_per_step() -> Result<(), Box<dyn Error>> {
+        let slides = render_at_width(&fixture("two-step-build"), TEST_WIDTH_PX)?;
 
-        let SlideContent::ImageFrames { base64_pngs } = &slides[0].content else {
-            panic!("native Keynote slides must render as ImageFrames");
-        };
-        assert_eq!(base64_pngs.len(), 3);
-        assert_ne!(base64_pngs[0], base64_pngs[1]);
-        assert_ne!(base64_pngs[1], base64_pngs[2]);
+        let frames = first_frames(&slides)?;
+        assert_eq!(frames.len(), 3);
+        assert_ne!(frames[0], frames[1]);
+        assert_ne!(frames[1], frames[2]);
+        Ok(())
     }
 
     /// Share of pixels that differ visibly (summed RGBA delta over 30, which
     /// absorbs antialiasing differences between the two rasterizers).
-    fn pixel_diff_ratio(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
+    fn pixel_diff_ratio(a: &image::RgbaImage, b: &image::RgbaImage) -> Result<f64, Box<dyn Error>> {
         let differing = a
             .pixels()
             .zip(b.pixels())
-            .filter(|(pa, pb)| {
-                pa.0.iter().zip(pb.0.iter()).map(|(x, y)| (*x as i32 - *y as i32).abs()).sum::<i32>() > 30
-            })
+            .filter(|(pa, pb)| pa.0.iter().zip(pb.0.iter()).map(|(x, y)| (i32::from(*x) - i32::from(*y)).abs()).sum::<i32>() > 30)
             .count();
-        differing as f64 / (a.width() * a.height()) as f64
+        Ok(f64::from(u32::try_from(differing)?) / f64::from(a.width() * a.height()))
     }
 
-    fn decode_png(base64_png: &str) -> image::RgbaImage {
-        image::load_from_memory(&STANDARD.decode(base64_png).unwrap()).unwrap().to_rgba8()
+    fn decode_png(base64_png: &str) -> Result<image::RgbaImage, Box<dyn Error>> {
+        Ok(image::load_from_memory(&STANDARD.decode(base64_png)?)?.to_rgba8())
     }
 
     /// The baseline is Keynote.app's own PDF export of each fixture, which
     /// holds every slide fully built — so it is compared to the last frame.
     #[test]
-    #[ignore = "needs Keynote.app; run: cargo test --lib keynote_pixel_diff -- --ignored --nocapture"]
-    fn keynote_pixel_diff_native_render_matches_keynote_pdf_export() {
+    #[ignore = "needs Keynote.app; run: cargo test --lib keynote_pixel_diff -- --ignored"]
+    fn test_keynote_pixel_diff_native_render_matches_keynote_pdf_export() -> Result<(), Box<dyn Error>> {
         const MAX_DIFF: f64 = 0.05;
-        let dir = temp_dir("pixel-diff");
-        let mut failures = Vec::new();
+        let dir = temp_dir("pixel-diff")?;
+        let mut report = Vec::new();
+        let mut failed = false;
         for name in ["text-and-shapes", "image", "table", "chart", "two-step-build"] {
             let pdf_path = dir.join(format!("{name}.pdf"));
             let script = format!(
@@ -1818,34 +1609,33 @@ mod tests {
                 fixture(name).display(),
                 pdf_path.display()
             );
-            let status = std::process::Command::new("osascript").arg("-e").arg(&script).status().unwrap();
-            assert!(status.success(), "{name}: Keynote.app PDF export failed");
+            let status = std::process::Command::new("osascript").arg("-e").arg(&script).status()?;
+            assert!(status.success(), "{name}: Keynote.app PDF export failed with {status}");
 
-            let native = render_keynote_native(&fixture(name)).unwrap();
-            let baseline = crate::pipeline::pdf::render_pdf(&pdf_path).unwrap();
+            let native = render_keynote_native(&fixture(name))?;
+            let baseline = crate::pipeline::pdf::render_pdf(&pdf_path)?;
             assert_eq!(native.len(), baseline.len(), "{name}: slide count");
 
             for (index, (native, baseline)) in native.iter().zip(&baseline).enumerate() {
                 let (SlideContent::ImageFrames { base64_pngs }, SlideContent::Image { base64_png }) =
                     (&native.content, &baseline.content)
                 else {
-                    panic!("{name}: unexpected slide content kinds");
+                    return Err(format!("{name}: unexpected slide content kinds").into());
                 };
-                let ours = decode_png(base64_pngs.last().unwrap());
+                let ours = decode_png(base64_pngs.last().ok_or_else(|| format!("{name} slide {index} has no frame"))?)?;
                 let theirs = image::imageops::resize(
-                    &decode_png(base64_png),
+                    &decode_png(base64_png)?,
                     ours.width(),
                     ours.height(),
                     image::imageops::FilterType::Triangle,
                 );
-                let ratio = pixel_diff_ratio(&ours, &theirs);
-                eprintln!("{name} slide {index}: {:.2}% of pixels differ", ratio * 100.0);
-                if ratio > MAX_DIFF {
-                    failures.push(format!("{name} slide {index}: {:.2}%", ratio * 100.0));
-                }
+                let ratio = pixel_diff_ratio(&ours, &theirs)?;
+                failed |= ratio > MAX_DIFF;
+                report.push(format!("{name} slide {index}: {:.2}%", ratio * 100.0));
             }
         }
-        std::fs::remove_dir_all(&dir).ok();
-        assert!(failures.is_empty(), "over {}% different: {failures:?}", MAX_DIFF * 100.0);
+        std::fs::remove_dir_all(&dir)?;
+        assert!(!failed, "a slide is over {}% different: {report:#?}", MAX_DIFF * 100.0);
+        Ok(())
     }
 }
