@@ -147,6 +147,7 @@ pub fn apply_plan(app: &AppHandle, plan: &WindowPlan) -> tauri::Result<()> {
 /// Tauri's monitor type does not carry that flag, so CoreGraphics is asked
 /// directly, and a monitor is matched to a display by where it sits.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "CoreGraphics is a C API")]
 fn builtin_display_origins() -> Vec<(i32, i32)> {
     #[repr(C)]
     struct CGRect {
@@ -172,6 +173,7 @@ fn builtin_display_origins() -> Vec<(i32, i32)> {
         // SAFETY: plain queries on display ids CoreGraphics just returned.
         .filter(|&&d| unsafe { CGDisplayIsBuiltin(d) } != 0)
         .map(|&d| {
+            // SAFETY: as above.
             let bounds = unsafe { CGDisplayBounds(d) };
             (bounds.x.round() as i32, bounds.y.round() as i32)
         })

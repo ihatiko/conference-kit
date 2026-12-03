@@ -1,8 +1,10 @@
 [package]
 name = "presenter-kit"
 version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Presenter view for Keynote, PowerPoint, PDF and HTML talks on macOS"
+authors = ["ihatiko"]
+repository = "https://github.com/ihatiko/conference-kit"
+publish = false
 edition = "2021"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -16,7 +18,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-prost-build = "0.13"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -35,6 +36,7 @@ charming = { version = "0.6", features = ["ssr", "ssr-raster"] }
 tokio = { version = "1", features = ["time"] }
 tauri-plugin-dialog = "2"
 prost = "0.13"
+iwork-schema = { path = "../vendor/iwork-schema" }
 snap = "1"
 # E2E testing only (WebdriverIO's @wdio/tauri-service, embedded provider for
 # macOS). Optional + feature-gated rather than #[cfg(debug_assertions)]:
@@ -68,3 +70,30 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # rebuild and debug.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Company lint set (blazar rust-clippy). unsafe is "deny", not "forbid": the
+# app calls CoreGraphics and Foundation; each such item allows it with a reason.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+non_ascii_idents = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+unused_result_ok = "deny"
+allow_attributes_without_reason = "deny"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+must_use_candidate = "allow"
+return_self_not_must_use = "allow"

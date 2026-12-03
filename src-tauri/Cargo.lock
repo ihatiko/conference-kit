@@ -2878,6 +2878,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
+name = "iwork-schema"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-build",
+]
+
+[[package]]
 name = "javascriptcore-rs"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4253,13 +4261,13 @@ dependencies = [
  "charming",
  "harfrust",
  "image",
+ "iwork-schema",
  "objc2",
  "objc2-foundation",
  "pdfium-render",
  "pptx2html-core",
  "printpdf",
  "prost",
- "prost-build",
  "quick-xml 0.36.2",
  "resvg 0.48.1",
  "serde",

@@ -407,6 +407,7 @@ pub fn format_duration(seconds: f64, format: Option<&FormatStructArchive>, local
 /// `amount` of one duration unit worded in `locale`: abbreviated ("1 ч")
 /// or in full ("1 час"); `None` off macOS or when the formatter declines.
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "Foundation's formatters are Objective-C")]
 fn unit_label(amount: f64, unit: u32, abbreviated: bool, locale: &str) -> Option<String> {
     use objc2::AllocAnyThread;
     use objc2_foundation::{
@@ -423,9 +424,10 @@ fn unit_label(amount: f64, unit: u32, abbreviated: bool, locale: &str) -> Option
         let milliseconds = NSUnitDuration::milliseconds();
         let unit: &objc2_foundation::NSUnit = &milliseconds;
         let measurement = NSMeasurement::<objc2_foundation::NSUnit>::initWithDoubleValue_unit(NSMeasurement::alloc(), amount, unit);
-        // SAFETY: the type parameter only exists on the Rust side (it is one
-        // NSMeasurement object), and a duration is a unit this formatter formats.
+        // SAFETY: the type parameter only exists on the Rust side: both are
+        // the same NSMeasurement object.
         let untyped = unsafe { &*(&*measurement as *const NSMeasurement<objc2_foundation::NSUnit> as *const NSMeasurement) };
+        // SAFETY: the measurement holds a duration, a unit this formatter formats.
         return Some(unsafe { formatter.stringFromMeasurement(untyped) }.to_string());
     }
     let (calendar_unit, size) = match unit {
