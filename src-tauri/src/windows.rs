@@ -285,24 +285,26 @@ mod tests {
     }
 
     #[test]
-    fn speaker_rect_uses_work_area_not_full_monitor_bounds() {
+    fn test_speaker_rect_uses_work_area_not_full_monitor_bounds() -> Result<(), Box<dyn std::error::Error>> {
         // Reproduces the real bug: a titled window sized to the FULL monitor
         // (3456x2234) got silently clamped by macOS to the work area when
         // shown, cutting it off. speaker_rect must return the work area.
         let builtin = monitor_with_work_area((0, 0, 3456, 2234), (0, 66, 3456, 1924));
         assert_eq!(speaker_rect(&builtin), Rect { x: 0, y: 66, width: 3456, height: 1924 });
+        Ok(())
     }
 
     #[test]
-    fn single_screen_rects_split_the_work_area_not_full_bounds() {
+    fn test_single_screen_rects_split_the_work_area_not_full_bounds() -> Result<(), Box<dyn std::error::Error>> {
         let screen = monitor_with_work_area((0, 0, 2000, 1200), (0, 40, 1800, 1100));
         let (speaker, audience) = single_screen_rects(&screen);
         assert_eq!(speaker, Rect { x: 0, y: 40, width: 900, height: 1100 });
         assert_eq!(audience, Rect { x: 900, y: 40, width: 900, height: 1100 });
+        Ok(())
     }
 
     #[test]
-    fn topology_ignores_work_area_so_dock_auto_hide_is_not_mistaken_for_a_display_change() {
+    fn test_topology_ignores_work_area_so_dock_auto_hide_is_not_mistaken_for_a_display_change() -> Result<(), Box<dyn std::error::Error>> {
         // Reproduces the real bug: NSScreen.visibleFrame legitimately
         // fluctuates in real time as an auto-hiding Dock shows/hides, with
         // nothing physically reconnected. The watcher must not treat that as
@@ -311,6 +313,7 @@ mod tests {
         let dock_visible = monitor_with_work_area((0, 0, 3456, 2234), (0, 66, 3456, 1924));
         let dock_hidden = monitor_with_work_area((0, 0, 3456, 2234), (0, 66, 3456, 2168));
         assert_eq!(topology(&[dock_visible]), topology(&[dock_hidden]));
+        Ok(())
     }
 
     fn monitor(name: &str, x: i32, y: i32, w: u32, h: u32) -> MonitorInfo {
@@ -329,14 +332,15 @@ mod tests {
     }
 
     #[test]
-    fn single_monitor_is_rehearsal_mode() {
+    fn test_single_monitor_is_rehearsal_mode() -> Result<(), Box<dyn std::error::Error>> {
         let m = monitor("Built-in Retina Display", 0, 0, 1512, 982);
         let plan = choose_roles(std::slice::from_ref(&m));
         assert_eq!(plan, WindowPlan::SingleScreen { screen: m });
+        Ok(())
     }
 
     #[test]
-    fn builtin_plus_external_assigns_roles_correctly() {
+    fn test_builtin_plus_external_assigns_roles_correctly() -> Result<(), Box<dyn std::error::Error>> {
         let builtin = monitor("Built-in Retina Display", 0, 0, 1512, 982);
         let external = monitor("DELL U2720Q", 1512, 0, 3840, 2160);
         let plan = choose_roles(&[builtin.clone(), external.clone()]);
@@ -344,10 +348,11 @@ mod tests {
             plan,
             WindowPlan::DualScreen { speaker: builtin, audience: external }
         );
+        Ok(())
     }
 
     #[test]
-    fn order_of_monitors_in_the_list_does_not_matter() {
+    fn test_order_of_monitors_in_the_list_does_not_matter() -> Result<(), Box<dyn std::error::Error>> {
         let builtin = monitor("Built-in Retina Display", 0, 0, 1512, 982);
         let external = monitor("DELL U2720Q", 1512, 0, 3840, 2160);
         let plan = choose_roles(&[external.clone(), builtin.clone()]);
@@ -355,10 +360,11 @@ mod tests {
             plan,
             WindowPlan::DualScreen { speaker: builtin, audience: external }
         );
+        Ok(())
     }
 
     #[test]
-    fn two_external_monitors_with_neither_named_builtin_nor_at_origin_falls_back_to_single_screen() {
+    fn test_two_external_monitors_with_neither_named_builtin_nor_at_origin_falls_back_to_single_screen() -> Result<(), Box<dyn std::error::Error>> {
         // Neither heuristic signal is present — genuinely can't tell. This
         // input shape is artificial (on real macOS *something* always sits
         // at the origin), but it documents choose_roles's fallback contract
@@ -367,10 +373,11 @@ mod tests {
         let b = monitor("LG UltraFine", 4000, 100, 2560, 1440);
         let plan = choose_roles(&[a.clone(), b]);
         assert_eq!(plan, WindowPlan::SingleScreen { screen: a });
+        Ok(())
     }
 
     #[test]
-    fn two_external_monitors_where_one_sits_at_the_origin_is_treated_as_dual_screen() {
+    fn test_two_external_monitors_where_one_sits_at_the_origin_is_treated_as_dual_screen() -> Result<(), Box<dyn std::error::Error>> {
         // Real Mac mini/Studio-with-two-externals rigs DO have one monitor
         // at (0,0) — whichever is set primary — even though neither is
         // actually a laptop panel. The origin heuristic can't distinguish
@@ -385,18 +392,20 @@ mod tests {
         let b = monitor("LG UltraFine", 3840, 0, 2560, 1440);
         let plan = choose_roles(&[a.clone(), b.clone()]);
         assert_eq!(plan, WindowPlan::DualScreen { speaker: a, audience: b });
+        Ok(())
     }
 
     #[test]
-    fn the_macs_own_panel_is_the_speakers_even_when_the_projector_is_primary() {
+    fn test_the_macs_own_panel_is_the_speakers_even_when_the_projector_is_primary() -> Result<(), Box<dyn std::error::Error>> {
         let projector = monitor("Monitor #17122", 0, 0, 1920, 1080);
         let panel = MonitorInfo { builtin: true, ..monitor("Monitor #41055", 1920, 0, 1512, 982) };
         let plan = choose_roles(&[projector.clone(), panel.clone()]);
         assert_eq!(plan, WindowPlan::DualScreen { speaker: panel, audience: projector });
+        Ok(())
     }
 
     #[test]
-    fn real_hardware_case_synthetic_monitor_names_resolved_by_origin_position() {
+    fn test_real_hardware_case_synthetic_monitor_names_resolved_by_origin_position() -> Result<(), Box<dyn std::error::Error>> {
         // Reproduces an actual bug found on real hardware: Tauri/wry
         // reported every monitor's name as a synthetic "Monitor #12345"
         // (no toolkit-provided "Built-in ..." string at all, on any
@@ -411,5 +420,6 @@ mod tests {
             plan,
             WindowPlan::DualScreen { speaker: builtin, audience: external_1 }
         );
+        Ok(())
     }
 }
