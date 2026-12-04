@@ -249,6 +249,17 @@ pub fn start_qa(app: AppHandle, state: State<SharedPresentation>) -> Result<Time
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
+pub fn finish_talk(app: AppHandle, state: State<SharedPresentation>) -> Result<TimerSnapshot, CommandError> {
+    let snapshot = with_open(&state, |s| {
+        s.finish_talk();
+        s.timer_snapshot()
+    })?;
+    app.emit("timer-changed", &snapshot)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value, reason = "Tauri hands command arguments over by value")]
 pub fn next_slide(app: AppHandle, state: State<SharedPresentation>) -> Result<SlideChangedPayload, CommandError> {
     let p = with_open(&state, |s| {
         s.next();

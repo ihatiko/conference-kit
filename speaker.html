@@ -139,6 +139,26 @@
       }
       .header-button:hover { border-color: #465067; color: #eef1f5; }
       .header-button[aria-pressed="true"] { border-color: #35c7c2; color: #35c7c2; }
+      .header-button, #open-button { white-space: nowrap; flex-shrink: 0; }
+      .header-actions, .timer-group { flex-shrink: 0; }
+      .header { gap: 20px; }
+      .icon-button { padding: 8px 11px; }
+      /* a narrow speaker window: header buttons keep their icons, the words stay for VoiceOver */
+      @media (max-width: 1240px) {
+        .header-button .label, #open-button .label {
+          position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+        }
+        .header-button, #open-button { padding: 8px 11px; }
+      }
+      .split-button { display: flex; }
+      .split-button .header-button:first-child:not(.hidden) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+      .split-button .header-button:first-child:not(.hidden) + .header-button { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+      .split-button .header-button:hover, .split-button .header-button[aria-pressed="true"] { position: relative; }
+      /* the splash is up in the room: filled, with a live dot */
+      #interlude-button[aria-pressed="true"] { background: rgba(53,199,194,0.12); }
+      #interlude-button[aria-pressed="true"]::before {
+        content: ""; width: 7px; height: 7px; border-radius: 50%; background: #35c7c2; box-shadow: 0 0 0 3px rgba(53,199,194,0.2);
+      }
       button:focus-visible, input:focus-visible { outline: 2px solid #35c7c2; outline-offset: 2px; }
       ::selection { background: rgba(53,199,194,0.35); }
 
@@ -314,20 +334,25 @@
           Старт
         </button>
         <button id="timer-qa-button" type="button" class="timer-action-button hidden">Начать QA</button>
+        <button id="timer-finish-button" type="button" class="timer-action-button hidden" title="Доклад окончен: зал переходит на заставку, таймер — к старту следующего">Завершить</button>
       </div>
       <div class="header-actions">
-      <button id="interlude-button" type="button" class="header-button hidden" aria-pressed="false">Заставка</button>
-      <button id="splash-button" type="button" class="header-button" aria-pressed="false">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-        Картинки заставки
-      </button>
-      <button id="program-button" type="button" class="header-button" aria-pressed="false">
+      <div class="split-button">
+        <button id="interlude-button" type="button" class="header-button hidden" aria-pressed="false" title="Заставка в зале">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span class="label">Заставка</span>
+        </button>
+        <button id="splash-button" type="button" class="header-button icon-button" aria-pressed="false" aria-label="Картинки заставки" title="Картинки заставки">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        </button>
+      </div>
+      <button id="program-button" type="button" class="header-button" aria-pressed="false" title="Программа трека">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-        Программа
+        <span class="label">Программа</span>
       </button>
-      <button id="open-button" type="button">
+      <button id="open-button" type="button" title="Открыть презентацию">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        Открыть…
+        <span class="label">Открыть…</span>
       </button>
       </div>
     </div>

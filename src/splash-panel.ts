@@ -37,7 +37,6 @@ export async function refreshSplash(): Promise<void> {
   splashButton.classList.toggle("hidden", !hasFrames());
   if (shown && !hasFrames()) shown = false;
   splashButton.setAttribute("aria-pressed", String(shown));
-  splashButton.textContent = shown ? "Скрыть заставку" : "Заставка";
   const payload: SplashPayload = shown ? { ...settings, program: programCard() } : null;
   await emit("splash", payload);
 }

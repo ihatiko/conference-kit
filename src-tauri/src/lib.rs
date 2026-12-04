@@ -33,6 +33,7 @@ pub fn run() -> tauri::Result<()> {
             commands::get_deck_summary,
             commands::start_timer,
             commands::start_qa,
+            commands::finish_talk,
             commands::web_deck_html,
             commands::set_web_clicks,
             commands::save_program,

@@ -129,6 +129,13 @@ impl PresentationState {
     /// No-op after the first call — both the manual "Начать QA" button and
     /// the frontend's automatic call when the talk countdown hits zero can
     /// race or double-fire; only the first call may set the QA budget.
+    /// The talk is over: the timer goes back to setup, ready for the next start.
+    pub const fn finish_talk(&mut self) {
+        self.timer_started_at = None;
+        self.qa_started_at = None;
+        self.qa_budget_secs = None;
+    }
+
     pub fn start_qa(&mut self) {
         self.start_qa_at(self.clock_origin.elapsed());
     }
@@ -226,6 +233,19 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn test_finish_talk_returns_the_timer_to_setup() -> Result<(), Box<dyn std::error::Error>> {
+        let mut state = PresentationState::new(deck_of(1), 1800, 300);
+        state.start_timer_at(Duration::from_secs(5));
+        state.start_qa_at(Duration::from_secs(10));
+        state.finish_talk();
+        let snap = state.timer_snapshot();
+        assert!(matches!(snap.phase, TimerPhase::Setup), "got {:?}", snap.phase);
+        assert_eq!(snap.qa_budget_secs, None);
+        assert_eq!(snap.elapsed_secs, 0);
+        Ok(())
     }
 
     #[test]

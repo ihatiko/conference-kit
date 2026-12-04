@@ -160,4 +160,29 @@ describe("track program", () => {
     await $("#interlude-button").click();
     await browser.execute(() => localStorage.removeItem("presenter-kit.splash"));
   });
+
+  it("finishes the questions from the timer and the room goes to the splash", async () => {
+    await browser.tauri.switchWindow("speaker");
+    await browser.tauri.execute(({ core }) => core.invoke("start_timer"));
+    await browser.tauri.execute(({ core }) => core.invoke("start_qa"));
+    await $("#timer-finish-button").waitForDisplayed({ timeout: 5000 });
+    // a laptop-sized speaker window keeps every header control on one line
+    await browser.setWindowSize(1100, 700);
+    await browser.pause(300);
+    await browser.saveScreenshot(`${SHOTS}/speaker-header-qa.png`);
+    const heights = await browser.execute(() =>
+      [...document.querySelectorAll(".header-actions button:not(.hidden)")].map((b) => b.getBoundingClientRect().height)
+    );
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(4);
+    const fits = await browser.execute(() => {
+      const header = document.querySelector(".header");
+      return header.scrollWidth <= header.clientWidth && document.getElementById("filename").getBoundingClientRect().width > 80;
+    });
+    expect(fits).toBe(true);
+
+    await $("#timer-finish-button").click();
+    await $("#timer-start-button").waitForDisplayed({ timeout: 5000 });
+    await browser.tauri.switchWindow("audience");
+    await browser.waitUntil(async () => (await $("#splash").getAttribute("class")).includes("is-shown"), { timeout: 5000 });
+  });
 });

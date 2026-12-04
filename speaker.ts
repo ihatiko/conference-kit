@@ -24,6 +24,7 @@ const notesColEl = document.getElementById("notes-col")!;
 const timerEl = document.getElementById("timer")!;
 const timerStartButton = document.getElementById("timer-start-button")!;
 const timerQaButton = document.getElementById("timer-qa-button")!;
+const timerFinishButton = document.getElementById("timer-finish-button")!;
 const thumbnailsEl = document.getElementById("thumbnails")!;
 const slideCounterEl = document.getElementById("slide-counter")!;
 const errorBanner = document.getElementById("error-banner")!;
@@ -100,6 +101,7 @@ function applyTimerSnapshot(snapshot: TimerSnapshot) {
   if (snapshot.phase !== "qa") splashAutoShown = false;
   timerStartButton.classList.toggle("hidden", snapshot.phase !== "setup");
   timerQaButton.classList.toggle("hidden", snapshot.phase !== "talk");
+  timerFinishButton.classList.toggle("hidden", snapshot.phase !== "qa");
   renderTimer();
 }
 
@@ -155,6 +157,12 @@ window.addEventListener("keydown", (e) => {
 timerStartButton.addEventListener("click", () => {
   void setSplashShown(false);
   void invoke("start_timer");
+});
+
+// The talk is over before its questions' time is: same as when that runs out.
+timerFinishButton.addEventListener("click", () => {
+  void setSplashShown(true);
+  void invoke("finish_talk");
 });
 
 timerQaButton.addEventListener("click", () => {
