@@ -135,6 +135,29 @@ describe("track program", () => {
     await browser.tauri.switchWindow("speaker");
     await $("#interlude-button").click();
     await browser.tauri.switchWindow("audience");
-    await browser.waitUntil(async () => !(await (await $("#interlude")).getAttribute("class")).includes("is-shown"), { timeout: 5000 });
+    await browser.waitUntil(async () => !(await (await $("#splash")).getAttribute("class")).includes("is-shown"), { timeout: 5000 });
+  });
+
+  it("turns splash pictures and the program's card in the room", async () => {
+    // a picture this run just made stands in for a sponsor's
+    const picture = `${SHOTS}/audience-interlude.png`;
+    await browser.tauri.switchWindow("speaker");
+    await browser.execute((path) => localStorage.setItem("presenter-kit.splash", JSON.stringify({ images: [path], intervalSec: 3 })), picture);
+    await browser.refresh();
+    await $("#splash-button").click();
+    await browser.waitUntil(async () => (await $$(".splash-tile img")).length === 1, { timeout: 5000 });
+    await browser.saveScreenshot(`${SHOTS}/speaker-splash-panel.png`);
+    await $("#splash-done").click();
+
+    await $("#interlude-button").click();
+    await browser.tauri.switchWindow("audience");
+    await browser.waitUntil(async () => (await $("img.splash-frame")).isExisting().then(async (has) => has && (await $("img.splash-frame").getAttribute("class")).includes("is-shown")), { timeout: 5000 });
+    await browser.saveScreenshot(`${SHOTS}/audience-splash-picture.png`);
+    // after the interval the program's card takes over
+    await browser.waitUntil(async () => (await $("#interlude").getAttribute("class")).includes("is-shown"), { timeout: 6000 });
+
+    await browser.tauri.switchWindow("speaker");
+    await $("#interlude-button").click();
+    await browser.execute(() => localStorage.removeItem("presenter-kit.splash"));
   });
 });

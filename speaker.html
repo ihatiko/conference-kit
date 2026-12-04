@@ -142,7 +142,28 @@
       button:focus-visible, input:focus-visible { outline: 2px solid #35c7c2; outline-offset: 2px; }
       ::selection { background: rgba(53,199,194,0.35); }
 
-      body.program-open .body, body.program-open #thumbnails { display: none; }
+      body.program-open .body, body.program-open #thumbnails,
+      body.splash-open .body, body.splash-open #thumbnails { display: none; }
+      .splash-heading { margin: 0; flex: 1; font-size: 20px; font-weight: 650; color: #eef1f5; letter-spacing: -0.01em; }
+      .splash-interval { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #9aa1ad; }
+      .splash-interval input {
+        width: 64px; background: #0f1318; border: 1px solid #262c36; border-radius: 8px; color: #eef1f5;
+        font: inherit; font-variant-numeric: tabular-nums; padding: 7px 9px;
+      }
+      .splash-interval input:focus { outline: none; border-color: #35c7c2; box-shadow: 0 0 0 3px rgba(53,199,194,0.18); }
+      .splash-grid:not(:has(.program-empty)) {
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; padding: 14px; align-content: start;
+      }
+      .splash-tile { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+      .splash-tile-picture {
+        aspect-ratio: 16 / 9; border-radius: 10px; background: #000; overflow: hidden;
+        display: flex; align-items: center; justify-content: center; font-size: 12.5px; color: #6b7480;
+      }
+      .splash-tile-picture img { width: 100%; height: 100%; object-fit: contain; }
+      .splash-tile.is-missing .splash-tile-picture { background: #1a1416; color: #ff9e9e; border: 1px dashed #3a2a2d; }
+      .splash-tile figcaption { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: #c7ccd4; }
+      .splash-tile figcaption span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .splash-hint { font-size: 12.5px; color: #6b7480; }
       .program-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 22px 22px 18px; gap: 16px; }
       .program-top { display: flex; align-items: center; gap: 12px; }
       .program-track {
@@ -296,6 +317,10 @@
       </div>
       <div class="header-actions">
       <button id="interlude-button" type="button" class="header-button hidden" aria-pressed="false">Заставка</button>
+      <button id="splash-button" type="button" class="header-button" aria-pressed="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+        Картинки заставки
+      </button>
       <button id="program-button" type="button" class="header-button" aria-pressed="false">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
         Программа
@@ -318,6 +343,19 @@
         <span class="spacer"></span>
         <button id="program-load" type="button" class="modal-button-secondary">Открыть программу…</button>
         <button id="program-save" type="button" class="modal-button-secondary">Сохранить в файл…</button>
+      </div>
+    </section>
+    <section id="splash-panel" class="program-panel hidden" aria-label="Картинки заставки">
+      <div class="program-top">
+        <h2 class="splash-heading">Картинки заставки</h2>
+        <label class="splash-interval">Смена каждые <input id="splash-interval" type="number" step="1" inputmode="numeric" /> с</label>
+        <button id="splash-done" type="button" class="modal-button-primary">Готово</button>
+      </div>
+      <div class="program-scroll splash-grid" id="splash-grid"></div>
+      <div class="program-footer">
+        <button id="splash-add" type="button" class="modal-button-secondary">Добавить картинки…</button>
+        <span class="spacer"></span>
+        <span class="splash-hint">Когда время на вопросы истекает, зал сам переключается на заставку</span>
       </div>
     </section>
     <div id="error-banner" role="alert"></div>

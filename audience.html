@@ -3,12 +3,18 @@
   <head>
     <meta charset="utf-8" /><title>Audience</title>
     <style>
-      .interlude {
-        position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: space-between;
-        padding: 9vh 8vw 7vh; background: #0b0e12; color: #eef1f5; box-sizing: border-box;
+      /* The splash sits over the slides: they keep changing underneath, unseen. */
+      .splash, .splash-frame {
+        position: fixed; inset: 0;
         opacity: 0; visibility: hidden; transition: opacity 0.45s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.45s;
       }
-      .interlude.is-shown { opacity: 1; visibility: visible; transition-delay: 0s; }
+      .splash { background: #000; }
+      .splash.is-shown, .splash-frame.is-shown { opacity: 1; visibility: visible; transition-delay: 0s; }
+      img.splash-frame { width: 100%; height: 100%; object-fit: contain; }
+      .interlude {
+        display: flex; flex-direction: column; justify-content: space-between;
+        padding: 9vh 8vw 7vh; background: #0b0e12; color: #eef1f5; box-sizing: border-box;
+      }
       .interlude-main { max-width: 72vw; }
       .interlude-title { margin: 0; font-size: clamp(40px, 5.6vw, 96px); font-weight: 700; line-height: 1.05; letter-spacing: -0.025em; text-wrap: balance; }
       .interlude-sub { margin: 2.6vh 0 0; font-size: clamp(20px, 2vw, 34px); color: #b4bcc8; }
@@ -19,7 +25,7 @@
       .interlude-later span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .interlude-foot { display: flex; justify-content: space-between; align-items: baseline; margin-top: 5vh; font-size: clamp(14px, 1.2vw, 22px); color: #6b7480; }
       .interlude-clock { font-variant-numeric: tabular-nums; color: #b4bcc8; }
-      @media (prefers-reduced-motion: reduce) { .interlude { transition: none; } }
+      @media (prefers-reduced-motion: reduce) { .splash, .splash-frame { transition: none; } }
     </style>
   </head>
   <body style="margin:0;background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display',system-ui,sans-serif;">
@@ -38,7 +44,8 @@
       </div>
     </div>
 
-    <section id="interlude" class="interlude" aria-live="polite">
+    <div id="splash" class="splash">
+    <section id="interlude" class="interlude splash-frame" aria-live="polite">
       <div class="interlude-main">
         <h1 class="interlude-title" id="interlude-title"></h1>
         <p class="interlude-sub" id="interlude-sub"></p>
@@ -48,6 +55,7 @@
         <div class="interlude-foot"><span id="interlude-track"></span><span class="interlude-clock" id="interlude-clock"></span></div>
       </div>
     </section>
+    </div>
 
     <script type="module" src="/audience.ts"></script>
   </body>

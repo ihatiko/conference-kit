@@ -37,6 +37,7 @@ pub fn run() -> tauri::Result<()> {
             commands::set_web_clicks,
             commands::save_program,
             commands::load_program,
+            commands::splash_image,
         ])
         .build(tauri::generate_context!())?
         .run(|app_handle, event| {

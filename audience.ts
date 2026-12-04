@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { renderSlideInto } from "./src/shared/render-slide";
 import type { SlideChangedPayload, SlideLike } from "./src/shared/types";
 import type { InterludePayload, InterludeTalk } from "./src/program-panel";
+import { nextFrame, splashImageUrl, type SplashPayload } from "./src/splash";
 
 const stage = document.getElementById("stage")!;
 const overlay = document.getElementById("notes-export-overlay")!;
@@ -92,12 +93,7 @@ function laterItem(talk: InterludeTalk): HTMLLIElement {
   return li;
 }
 
-listen<InterludePayload>("interlude", ({ payload }) => {
-  clearInterval(clockTimer);
-  if (!payload) {
-    interlude.classList.remove("is-shown");
-    return;
-  }
+function fillInterlude(payload: NonNullable<InterludePayload>): void {
   const { next } = payload;
   interludeTitle.textContent = next ? next.title : "На сегодня всё";
   interludeSub.textContent = "";
@@ -113,5 +109,59 @@ listen<InterludePayload>("interlude", ({ payload }) => {
   interludeTrack.textContent = payload.track;
   tickClock();
   clockTimer = setInterval(tickClock, 10_000);
-  interlude.classList.add("is-shown");
+}
+
+// ---- Splash: pictures in turn, then the program's card ----------------------
+const splash = document.getElementById("splash")!;
+let rotation: ReturnType<typeof setInterval> | undefined;
+let shownFrame = 0;
+// each splash event supersedes the pictures an earlier one is still loading
+let splashGeneration = 0;
+
+function showFrame(frames: Element[], index: number): void {
+  frames.forEach((frame, i) => frame.classList.toggle("is-shown", i === index));
+}
+
+listen<SplashPayload>("splash", async ({ payload }) => {
+  const generation = ++splashGeneration;
+  clearInterval(clockTimer);
+  clearInterval(rotation);
+  if (!payload) {
+    splash.classList.remove("is-shown");
+    return;
+  }
+  // a picture whose file is gone is skipped, not shown broken
+  const urls = (await Promise.allSettled(payload.images.map(splashImageUrl)))
+    .flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  if (generation !== splashGeneration) return;
+  // pictures already up are kept, so the one on screen does not blink
+  const existing = new Map([...splash.querySelectorAll<HTMLImageElement>("img.splash-frame")].map((img) => [img.src, img]));
+  const pictures = urls.map((url) => {
+    const kept = existing.get(url);
+    existing.delete(url);
+    if (kept) return kept;
+    const img = document.createElement("img");
+    img.className = "splash-frame";
+    img.src = url;
+    img.alt = "";
+    return img;
+  });
+  existing.forEach((img) => img.remove());
+  interlude.before(...pictures);
+  const frames: Element[] = [...pictures];
+  if (payload.program) {
+    fillInterlude(payload.program);
+    frames.push(interlude);
+  }
+  // the frame on screen stays on screen when only the program changed
+  shownFrame = shownFrame < frames.length ? shownFrame : 0;
+  interlude.classList.remove("is-shown");
+  showFrame(frames, shownFrame);
+  splash.classList.add("is-shown");
+  if (frames.length > 1) {
+    rotation = setInterval(() => {
+      shownFrame = nextFrame(shownFrame, frames.length);
+      showFrame(frames, shownFrame);
+    }, payload.intervalSec * 1000);
+  }
 });

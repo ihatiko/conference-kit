@@ -135,6 +135,8 @@ pub enum CommandError {
     NotAWebDeck,
     #[error("a track program is saved as a .json file")]
     ProgramNotJson,
+    #[error("a splash screen is a PNG, JPEG, WebP or GIF picture")]
+    NotAnImage,
     #[error(transparent)]
     Pipeline(#[from] pipeline::PipelineError),
     #[error(transparent)]
@@ -276,6 +278,29 @@ pub fn go_to_slide(index: usize, app: AppHandle, state: State<SharedPresentation
     })?;
     emit_slide_changed(&app, &p)?;
     Ok(p)
+}
+
+/// Picture formats a splash screen takes; the windows show them as they are.
+pub const SPLASH_IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "gif"];
+
+/// A splash picture's bytes. Only picture files: a window cannot read any
+/// other file through this.
+fn splash_image_bytes(path: &std::path::Path) -> Result<Vec<u8>, CommandError> {
+    let is_image = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SPLASH_IMAGE_EXTENSIONS.iter().any(|ok| e.eq_ignore_ascii_case(ok)));
+    if !is_image {
+        return Err(CommandError::NotAnImage);
+    }
+    Ok(std::fs::read(path)?)
+}
+
+/// One splash picture as raw bytes, for the windows to show as a `Blob`.
+#[tauri::command]
+pub async fn splash_image(path: String) -> Result<tauri::ipc::Response, CommandError> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || splash_image_bytes(std::path::Path::new(&path))).await??;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 /// A program file is only ever a `.json` file the user picked in a dialog
@@ -466,6 +491,24 @@ mod tests {
         assert!(matches!(ssh_key, Err(CommandError::ProgramNotJson)), "got {ssh_key:?}");
         let no_extension = program_path(std::path::Path::new("/talks/track"));
         assert!(matches!(no_extension, Err(CommandError::ProgramNotJson)), "got {no_extension:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_splash_image_bytes_reads_pictures_and_refuses_other_files() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("splash-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        let picture = dir.join("sponsor.JPG");
+        std::fs::write(&picture, b"jpeg bytes")?;
+        let secret = dir.join("notes.txt");
+        std::fs::write(&secret, b"secret")?;
+
+        let bytes = splash_image_bytes(&picture)?;
+        let refused = splash_image_bytes(&secret);
+        std::fs::remove_dir_all(&dir)?;
+
+        assert_eq!(bytes, b"jpeg bytes");
+        assert!(matches!(refused, Err(CommandError::NotAnImage)), "got {refused:?}");
         Ok(())
     }
 

@@ -1,7 +1,6 @@
 // The track program editor in the speaker window, and the interlude it sends
 // to the room. Spec: docs/superpowers/specs/2026-12-03-track-program-design.md
 import { invoke } from "@tauri-apps/api/core";
-import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   addTalk,
@@ -17,6 +16,7 @@ import {
 } from "./program";
 import { PRESENTATION_EXTENSIONS } from "./open-presentation";
 import { loadDefaultDurationsMin } from "./timer-settings";
+import { refreshSplash, setSplashShown } from "./splash-panel";
 
 export interface InterludeTalk {
   start: string;
@@ -24,7 +24,7 @@ export interface InterludeTalk {
   speaker: string;
 }
 
-/** What the room sees between talks; `null` takes the interlude down. */
+/** The "next up" card the room sees between talks; `null` without talks. */
 export type InterludePayload = { track: string; next: InterludeTalk | null; later: InterludeTalk[] } | null;
 
 const LATER_SHOWN = 4;
@@ -34,11 +34,9 @@ const scroll = document.getElementById("program-scroll")!;
 const trackInput = document.getElementById("program-track") as HTMLInputElement;
 const errorEl = document.getElementById("program-error")!;
 const programButton = document.getElementById("program-button")!;
-const interludeButton = document.getElementById("interlude-button")!;
 
 let program: Program = loadStoredProgram();
 let currentTalk: number | null = null;
-let interludeShown = false;
 let dragFrom: number | null = null;
 
 const ICON_GRIP = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/></svg>`;
@@ -48,9 +46,8 @@ const ICON_REMOVE = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none"
 function setProgram(next: Program, rerender = true): void {
   program = next;
   storeProgram(program);
-  interludeButton.classList.toggle("hidden", program.talks.length === 0);
   if (rerender) render();
-  if (interludeShown) void sendInterlude();
+  void refreshSplash();
 }
 
 function updateTalk(index: number, change: Partial<ProgramTalk>, rerender = false): void {
@@ -62,22 +59,14 @@ function asInterludeTalk({ start, title, speaker }: ProgramTalk): InterludeTalk 
   return { start, title: title || "Без названия", speaker };
 }
 
-async function sendInterlude(): Promise<void> {
+export function programCard(): InterludePayload {
+  if (program.talks.length === 0) return null;
   const next = nextTalkIndex(program, currentTalk);
-  const payload: InterludePayload = {
+  return {
     track: program.track,
     next: next === null ? null : asInterludeTalk(program.talks[next]),
     later: next === null ? [] : program.talks.slice(next + 1, next + 1 + LATER_SHOWN).map(asInterludeTalk),
   };
-  await emit("interlude", payload);
-}
-
-async function setInterlude(shown: boolean): Promise<void> {
-  interludeShown = shown;
-  interludeButton.setAttribute("aria-pressed", String(shown));
-  interludeButton.textContent = shown ? "Скрыть заставку" : "Заставка";
-  if (shown) await sendInterlude();
-  else await emit("interlude", null);
 }
 
 function cell(row: HTMLTableRowElement, className = ""): HTMLTableCellElement {
@@ -241,13 +230,14 @@ async function startTalk(index: number): Promise<void> {
   errorEl.textContent = "";
   if (await onStart(program.talks[index])) {
     currentTalk = index;
-    await setInterlude(false);
+    await setSplashShown(false);
     setPanelOpen(false);
     render();
   }
 }
 
 function setPanelOpen(opened: boolean): void {
+  if (opened && document.body.classList.contains("splash-open")) document.getElementById("splash-done")!.click();
   panel.classList.toggle("hidden", !opened);
   document.body.classList.toggle("program-open", opened);
   programButton.setAttribute("aria-pressed", String(opened));
@@ -260,10 +250,8 @@ function setPanelOpen(opened: boolean): void {
  */
 export function initProgramPanel(startTalkFile: (talk: ProgramTalk) => Promise<boolean>): void {
   onStart = startTalkFile;
-  interludeButton.classList.toggle("hidden", program.talks.length === 0);
   programButton.addEventListener("click", () => setPanelOpen(panel.classList.contains("hidden")));
   document.getElementById("program-done")!.addEventListener("click", () => setPanelOpen(false));
-  interludeButton.addEventListener("click", () => void setInterlude(!interludeShown));
   trackInput.addEventListener("input", () => setProgram({ ...program, track: trackInput.value }, false));
   document.getElementById("program-add")!.addEventListener("click", () => {
     setProgram(addTalk(program, loadDefaultDurationsMin(), crypto.randomUUID()));

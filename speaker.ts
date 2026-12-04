@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { renderSlideInto, disposeSlideRender } from "./src/shared/render-slide";
 import { keyToAction } from "./src/shared/keymap";
 import { openPresentationFile, openPresentationFlow } from "./src/open-presentation";
-import { initProgramPanel } from "./src/program-panel";
+import { initProgramPanel, programCard } from "./src/program-panel";
+import { initSplashPanel, setSplashShown } from "./src/splash-panel";
 import { computeRemainingSeconds, formatRemaining } from "./src/timer";
 import { computeGridLayout } from "./src/grid-layout";
 import { loadGridPreset } from "./src/grid-settings";
@@ -35,6 +36,7 @@ let currentIndex = 0;
 let lastSnapshot: TimerSnapshot | null = null;
 let lastReceivedAtMs = 0;
 let qaAutoStartRequested = false;
+let splashAutoShown = false;
 
 function applyGridLayout(hasNotes: boolean) {
   const preset = loadGridPreset();
@@ -95,6 +97,7 @@ function applyTimerSnapshot(snapshot: TimerSnapshot) {
   lastSnapshot = snapshot;
   lastReceivedAtMs = Date.now();
   if (snapshot.phase === "talk") qaAutoStartRequested = false;
+  if (snapshot.phase !== "qa") splashAutoShown = false;
   timerStartButton.classList.toggle("hidden", snapshot.phase !== "setup");
   timerQaButton.classList.toggle("hidden", snapshot.phase !== "talk");
   renderTimer();
@@ -109,6 +112,11 @@ function renderTimer() {
   if (lastSnapshot.phase === "talk" && remaining <= 0 && !qaAutoStartRequested) {
     qaAutoStartRequested = true;
     void invoke("start_qa");
+  }
+  // the talk is over once its questions' time is: the room goes back to the splash, once
+  if (lastSnapshot.phase === "qa" && remaining <= 0 && !splashAutoShown) {
+    splashAutoShown = true;
+    void setSplashShown(true);
   }
 }
 
@@ -145,6 +153,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 timerStartButton.addEventListener("click", () => {
+  void setSplashShown(false);
   void invoke("start_timer");
 });
 
@@ -168,6 +177,8 @@ function opened(result: { filename: string } | null, title?: string): boolean {
 openButton.addEventListener("click", () => {
   void openPresentationFlow(showError).then((result) => opened(result));
 });
+
+initSplashPanel(programCard);
 
 initProgramPanel(async (talk) => {
   if (!talk.path) return false;
